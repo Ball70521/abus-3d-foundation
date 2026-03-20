@@ -33,7 +33,7 @@ class DiceCE_Loss(nn.Module):
         dice_score = (2.0 * intersection + smooth) / (union + smooth)
         dice_loss = 1.0 - dice_score.mean()
 
-        return ce_loss, dice_score.mean(), ce_loss + dice_loss
+        return ce_loss, dice_score.mean(), ce_loss + dice_loss * 2
 
 if __name__ == "__main__":
     print("🌟 啟動 3D ABUS 多檔案標準分割 (含 WandB 監控)...")
@@ -54,8 +54,8 @@ if __name__ == "__main__":
         project="ABUS_3D_Segmentation",
         name=f"Finetune_MAE_DAE_Fold_{args.fold}", # 💡 加上標籤區別舊實驗
         config={
-            "learning_rate_encoder": 1e-5, # 💡 記錄差分學習率
-            "learning_rate_decoder": 3e-4,
+            "learning_rate_encoder": 5e-5,
+            "learning_rate_decoder": 5e-4,
             "epochs": 300,
             "batch_size": 8,
             "accumulation_steps": 4, 

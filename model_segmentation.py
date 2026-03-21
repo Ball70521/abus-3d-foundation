@@ -15,6 +15,50 @@ class SingleConv3D(nn.Module):
     def forward(self, x):
         return self.conv(x)
 
+
+class AttentionGate(nn.Module):
+    def __init__(self, F_g, F_l, F_int):
+        """
+        param F_g: Gating 訊號的通道數 (Decoder 來的深層特徵)
+        param F_l: Skip Connection 訊號的通道數 (Encoder 來的淺層特徵)
+        param F_int: 中間轉換的通道數 (通常取 F_l / 2)
+        """
+        super().__init__()
+        self.W_g = nn.Sequential(
+            nn.Conv3d(F_g, F_int, kernel_size=1, stride=1, padding=0, bias=True),
+            nn.BatchNorm3d(F_int)
+        )
+        
+        self.W_x = nn.Sequential(
+            nn.Conv3d(F_l, F_int, kernel_size=1, stride=1, padding=0, bias=True),
+            nn.BatchNorm3d(F_int)
+        )
+
+        self.psi = nn.Sequential(
+            nn.Conv3d(F_int, 1, kernel_size=1, stride=1, padding=0, bias=True),
+            nn.BatchNorm3d(1),
+            nn.Sigmoid() # 💡 輸出 0-1 的 Attention Map
+        )
+        
+        self.gelu = nn.GELU()
+
+    def forward(self, g, x):
+        """
+        param g: Gating Signal (B, F_g, D_g, H_g, W_g)
+        param x: Skip Connection Signal (B, F_l, D_l, H_l, W_l)
+        """
+        g1 = self.W_g(g) # 將 gating 特徵對齊尺寸
+        # 如果尺寸不一致，將 gating 特徵插值放大到與 skip 特徵一致
+        if g1.shape[2:] != x.shape[2:]:
+            g1 = F.interpolate(g1, size=x.shape[2:], mode='trilinear', align_corners=False)
+            
+        x1 = self.W_x(x)
+        psi = self.gelu(g1 + x1)
+        psi = self.psi(psi) # 產生 Attention Map
+        
+        return x + (x * psi)
+
+
 class ABUS_3D_Segmenter(nn.Module):
     def __init__(self, encoder, embed_dim=768, num_classes=2, patch_size=(2, 16, 16)):
         super().__init__()
@@ -63,6 +107,10 @@ class ABUS_3D_Segmenter(nn.Module):
         self.up_4 = nn.Upsample(scale_factor=(1, 2, 2), mode='trilinear', align_corners=False)
         self.dec_4 = SingleConv3D(64 + 32, 32)    # 64(Stage3) + 32(Raw Image)
 
+        self.att3 = AttentionGate(F_g=512, F_l=256, F_int=128) #對應 Stage 1
+        self.att2 = AttentionGate(F_g=256, F_l=128, F_int=64)  #對應 Stage 2
+        self.att1 = AttentionGate(F_g=128, F_l=64, F_int=32)   #對應 Stage 3
+
         # 最終輸出層
         self.out_conv = nn.Conv3d(32, num_classes, kernel_size=1)
 
@@ -109,23 +157,30 @@ class ABUS_3D_Segmenter(nn.Module):
         skip0 = self.proj_z0(x)  # [B, 32, 32, 128, 128] (極致邊緣細節)
 
         # 4. 開始階梯式解碼與特徵融合 (Concat)
-        out = self.dec_base(z4) 
+        base = self.dec_base(z4) # [B, 512, 16, 8, 8]
         
-        out = self.up_1(out)
-        out = torch.cat([out, skip3], dim=1)
-        out = self.dec_1(out)
+        out = self.up_1(base)
+        # 💡 套用 Attention Gate：讓 base 訊號去濾除 skip3 裡的背景雜訊
+        skip3_att = self.att3(g=out, x=skip3) 
+        out = torch.cat([out, skip3_att], dim=1)
+        out = self.dec_1(out) # [B, 256, 16, 16, 16]
 
         out = self.up_2(out)
-        out = torch.cat([out, skip2], dim=1)
-        out = self.dec_2(out)
+        # 💡 套用 Attention Gate：讓上層 decoder 訊號去濾除 skip2 裡的背景雜訊
+        skip2_att = self.att2(g=out, x=skip2)
+        out = torch.cat([out, skip2_att], dim=1)
+        out = self.dec_2(out) # [B, 128, 32, 32, 32]
 
         out = self.up_3(out)
-        out = torch.cat([out, skip1], dim=1)
-        out = self.dec_3(out)
+        # 💡 套用 Attention Gate
+        skip1_att = self.att1(g=out, x=skip1)
+        out = torch.cat([out, skip1_att], dim=1)
+        out = self.dec_3(out) # [B, 64, 32, 64, 64]
 
+        # Stage 4 原始影像 z0 不需要 Attention
         out = self.up_4(out)
         out = torch.cat([out, skip0], dim=1)
-        out = self.dec_4(out)
+        out = self.dec_4(out) # [B, 32, 32, 128, 128]
 
         # 5. 輸出預測
         logits = self.out_conv(out)

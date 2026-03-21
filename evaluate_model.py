@@ -48,7 +48,7 @@ if __name__ == "__main__":
     encoder = ABUS_3D_Encoder()
     segmenter = ABUS_3D_Segmenter(encoder=encoder).to(device)
     
-    weight_path = f"abus_3d_segmenter_best_fold{args.fold}.pth"
+    weight_path = os.path.join("weights", f"abus_3d_segmenter_best_fold{args.fold}.pth")
     if os.path.exists(weight_path):
         segmenter.load_state_dict(torch.load(weight_path, map_location=device))
     else:

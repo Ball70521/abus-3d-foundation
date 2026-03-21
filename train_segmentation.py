@@ -109,6 +109,12 @@ if __name__ == "__main__":
         {'params': decoder_params, 'lr': config.learning_rate_decoder}
     ], weight_decay=1e-4)
     
+    # 💡 新增：餘弦退火學習率排程器 (自動煞車系統)
+    # T_max=config.epochs 代表在 300 個回合內，學習率會像溜滑梯一樣平滑降到 eta_min (1e-6)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs, eta_min=1e-6)
+    
+    best_dice_score = 0.0
+
     best_dice_score = 0.0
     for epoch in range(config.epochs):
         print(f"\n🚀 ====== 進入第 {epoch+1}/{config.epochs} 回合 (Fold {args.fold}) ======")
@@ -152,6 +158,10 @@ if __name__ == "__main__":
 
         avg_epoch_dice = segmenter.epoch_dice_sum / len(dataloader)
         segmenter.epoch_dice_sum = 0 
+        scheduler.step()
+        
+        # 把這行的 print 更新一下，順便監看現在的學習率降到多少了
+        print(f"📊 第 {epoch+1} 回合結束 | 平均重疊率: {avg_epoch_dice:.4f} | Decoder LR: {optimizer.param_groups[1]['lr']:.6f}")
         
         print(f"📊 第 {epoch+1} 回合結束 | 平均重疊率: {avg_epoch_dice:.4f}")
         os.makedirs("weights", exist_ok=True)

@@ -20,7 +20,7 @@ MASK_DIR = "../ABUSdata/datasets/finetune_public_fixed/train_masks"
 # 💡 挑選一個你想看的病人檔名 (例如 case_001.npy)
 PATIENT_ID = "case_001.npy" 
 # 💡 載入你練好的最佳模型 (用 fold5 考出來的那個)
-MODEL_WEIGHTS = "abus_3d_segmenter_best_fold5.pth" 
+MODEL_WEIGHTS = os.path.join("weights", "abus_3d_segmenter_best_fold5.pth")
 
 PATCH_SIZE = (32, 128, 128)
 # 💡 重疊度，設為 Patch 的 1/2，接縫處才滑順
@@ -106,8 +106,8 @@ if __name__ == "__main__":
     print("🚀 初始化 3D ABUS 拼接推論視覺化...")
     
     # 1. 載入基本模型
-    encoder = ABUS_3D_Encoder()
-    model = ABUS_3D_Segmenter(encoder=encoder).to(DEVICE)
+    encoder = ABUS_3D_Encoder(img_size=(32, 128, 128), patch_size=(2, 16, 16))
+    model = ABUS_3D_Segmenter(encoder=encoder, patch_size=(2, 16, 16)).to(DEVICE)
         
     # 2. 💡 修正點：先讀取權重！(在套用 DataParallel 之前)
     if os.path.exists(MODEL_WEIGHTS):

@@ -13,7 +13,7 @@ from dataset_seg_fixed import ABUS_MultiFile_Dataset
 from model_encoder import ABUS_3D_Encoder
 from model_segmentation import ABUS_3D_Segmenter
 
-# 💡 確保指向最新出爐的大腦
+# 確保指向最新出爐的大腦
 PRETRAINED_PATH = "weights/pretrained_mae_dae/abus_3d_mae_dae_ep400.pth"
 
 class DiceCE_Loss(nn.Module):
@@ -52,7 +52,7 @@ if __name__ == "__main__":
     # 1. 初始化 WandB
     wandb.init(
         project="ABUS_3D_Segmentation",
-        name=f"Finetune_MAE_DAE_Fold_{args.fold}", # 💡 加上標籤區別舊實驗
+        name=f"Finetune_Baseline_Fold_{args.fold}", 
         config={
             "learning_rate_encoder": 5e-5,
             "learning_rate_decoder": 5e-4,
@@ -63,8 +63,9 @@ if __name__ == "__main__":
             "crop_size": (32, 128, 128),
             "pos_ratio": 0.8,
             "grad_clip_norm": 1.0,
-            "architecture": "3D_ViT_Unet",
-            "pretrained": PRETRAINED_PATH
+            "architecture": "3D_ViT_Unet_SpatialAtt",
+            "pretrained": PRETRAINED_PATH,
+            "save_tag": "baseline_057"
         }
     )
     config = wandb.config
@@ -78,11 +79,10 @@ if __name__ == "__main__":
     dataloader = DataLoader(dataset, batch_size=config.batch_size, shuffle=True, num_workers=8, pin_memory=True)
 
     # 2. 建立模型
-    # 💡 確保 patch_size 是對的，以防萬一寫死
     encoder = ABUS_3D_Encoder(img_size=(32, 128, 128), patch_size=(2, 16, 16))
     segmenter = ABUS_3D_Segmenter(encoder=encoder, patch_size=(2, 16, 16))
 
-    # 3. 💡 呼叫新的智慧型載入器
+    # 3. 呼叫新的智慧型載入器
     if os.path.exists(PRETRAINED_PATH):
         segmenter.load_pretrained_encoder(PRETRAINED_PATH, device)
     else:
@@ -109,17 +109,18 @@ if __name__ == "__main__":
         {'params': decoder_params, 'lr': config.learning_rate_decoder}
     ], weight_decay=1e-4)
     
-    # 💡 新增：餘弦退火學習率排程器 (自動煞車系統)
-    # T_max=config.epochs 代表在 300 個回合內，學習率會像溜滑梯一樣平滑降到 eta_min (1e-6)
+    # 餘弦退火學習率排程器 (自動煞車系統)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs, eta_min=1e-6)
-    
-    best_dice_score = 0.0
 
     best_dice_score = 0.0
+
     for epoch in range(config.epochs):
         print(f"\n🚀 ====== 進入第 {epoch+1}/{config.epochs} 回合 (Fold {args.fold}) ======")
         segmenter.train()
         total_loss = 0.0
+        
+        # DataParallel 解耦：使用迴圈內區域變數來計算總分
+        epoch_dice_sum = 0.0 
         
         optimizer.zero_grad() 
         
@@ -141,6 +142,9 @@ if __name__ == "__main__":
             real_batch_loss = loss.item() * config.accumulation_steps
             total_loss += real_batch_loss
             
+            # 直接累加區域變數
+            epoch_dice_sum += dice_score.item()
+            
             wandb.log({
                 "epoch": epoch + 1,
                 "batch_loss": real_batch_loss,
@@ -152,28 +156,25 @@ if __name__ == "__main__":
             
             if (batch_idx + 1) % 2 == 0 or (batch_idx + 1) == len(dataloader):
                 print(f"   🎯 Batch [{batch_idx+1}/{len(dataloader)}] | Loss: {real_batch_loss:.4f} (重疊率: {dice_score.item():.4f})")
-                
-            epoch_dice_sum = getattr(segmenter, 'epoch_dice_sum', 0) + dice_score.item()
-            segmenter.epoch_dice_sum = epoch_dice_sum
 
-        avg_epoch_dice = segmenter.epoch_dice_sum / len(dataloader)
-        segmenter.epoch_dice_sum = 0 
+        # 計算平均
+        avg_epoch_dice = epoch_dice_sum / len(dataloader)
         scheduler.step()
         
-        # 把這行的 print 更新一下，順便監看現在的學習率降到多少了
         print(f"📊 第 {epoch+1} 回合結束 | 平均重疊率: {avg_epoch_dice:.4f} | Decoder LR: {optimizer.param_groups[1]['lr']:.6f}")
         
-        print(f"📊 第 {epoch+1} 回合結束 | 平均重疊率: {avg_epoch_dice:.4f}")
         os.makedirs("weights", exist_ok=True)
         if avg_epoch_dice > best_dice_score:
             best_dice_score = avg_epoch_dice
-            save_path = os.path.join("weights", f"abus_3d_segmenter_best_fold{args.fold}.pth") # 💡 加上 weights/
+            # 動態防呆存檔：統一讀取 config.save_tag
+            save_path = os.path.join("weights", f"abus_3d_segmenter_best_fold{args.fold}_{config.save_tag}.pth") 
             if isinstance(segmenter, nn.DataParallel):
                 torch.save(segmenter.module.state_dict(), save_path)
             else:
                 torch.save(segmenter.state_dict(), save_path)
         
-        latest_path = os.path.join("weights", f"abus_3d_segmenter_latest_fold{args.fold}.pth") # 💡 加上 weights/
+        # 最新權重也套用防呆存檔
+        latest_path = os.path.join("weights", f"abus_3d_segmenter_latest_fold{args.fold}_{config.save_tag}.pth") 
         if isinstance(segmenter, nn.DataParallel):
             torch.save(segmenter.module.state_dict(), latest_path)
         else:

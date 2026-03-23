@@ -8,9 +8,13 @@ import matplotlib.pyplot as plt
 import json
 from tqdm import tqdm
 
-# 載入模型架構
-from model_encoder import ABUS_3D_Encoder
-from model_segmentation import ABUS_3D_Segmenter
+# 💡 新增 3D 網格生成需要的套件
+import plotly.graph_objects as go
+from skimage.measure import marching_cubes
+
+# 💡 修正 1：換成我們最新練出 0.5088 佳績的 Swin 架構！
+from model_swin_encoder import ABUS_3D_SwinEncoder
+from model_segmentation import ABUS_Swin_UNETR
 
 # --- 設定區 ---
 # 💡 直接對齊你原本訓練用的資料夾！
@@ -20,7 +24,7 @@ MASK_DIR = "../ABUSdata/datasets/finetune_public_fixed/train_masks"
 # 💡 挑選一個你想看的病人檔名 (例如 case_001.npy)
 PATIENT_ID = "case_001.npy" 
 # 💡 載入你練好的最佳模型 (用 fold5 考出來的那個)
-MODEL_WEIGHTS = os.path.join("weights", "abus_3d_segmenter_best_fold5.pth")
+MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_swin_fm_v1.pth")
 
 PATCH_SIZE = (32, 128, 128)
 # 💡 重疊度，設為 Patch 的 1/2，接縫處才滑順
@@ -99,6 +103,44 @@ def sliding_window_inference(model, img, patch_size, stride):
     prob_map = prob_map / (cnt_map + 1e-8)
     return prob_map
 
+def generate_3d_html(mask_gt, mask_pred, save_path="tumor_3d_view.html"):
+    print("🕸️ 正在萃取 3D 腫瘤表面網格 (Marching Cubes)...")
+    fig = go.Figure()
+
+    # 繪製 Ground Truth (醫生標註：藍色，半透明)
+    if np.any(mask_gt):
+        try:
+            verts, faces, _, _ = marching_cubes(mask_gt, level=0.5)
+            fig.add_trace(go.Mesh3d(x=verts[:,0], y=verts[:,1], z=verts[:,2],
+                                    i=faces[:,0], j=faces[:,1], k=faces[:,2],
+                                    color='blue', opacity=0.2, name='Ground Truth (Doctor)'))
+        except ValueError:
+            pass # 防呆：如果 GT 太小無法生成網格則跳過
+
+    # 繪製 Prediction (模型預測：紅色，較不透明)
+    if np.any(mask_pred):
+        try:
+            verts, faces, _, _ = marching_cubes(mask_pred, level=0.5)
+            fig.add_trace(go.Mesh3d(x=verts[:,0], y=verts[:,1], z=verts[:,2],
+                                    i=faces[:,0], j=faces[:,1], k=faces[:,2],
+                                    color='red', opacity=0.7, name='Prediction (Swin-UNETR)'))
+        except ValueError:
+            pass
+
+    fig.update_layout(
+        scene=dict(
+            xaxis_title='Depth (Z)',
+            yaxis_title='Height (Y)',
+            zaxis_title='Width (X)',
+            aspectmode='data' # 💡 非常重要：保持超音波真實的物理比例，不要變形
+        ),
+        title="3D ABUS Tumor Mask (Blue: Ground Truth, Red: Prediction)",
+        margin=dict(l=0, r=0, b=0, t=40)
+    )
+    fig.write_html(save_path)
+    print(f"🎉 3D 互動式視覺化已儲存至 {save_path}")
+
+
 # ==========================================
 # 主程式
 # ==========================================
@@ -106,8 +148,8 @@ if __name__ == "__main__":
     print("🚀 初始化 3D ABUS 拼接推論視覺化...")
     
     # 1. 載入基本模型
-    encoder = ABUS_3D_Encoder(img_size=(32, 128, 128), patch_size=(2, 16, 16))
-    model = ABUS_3D_Segmenter(encoder=encoder, patch_size=(2, 16, 16)).to(DEVICE)
+    encoder = ABUS_3D_SwinEncoder(img_size=(32, 128, 128))
+    model = ABUS_Swin_UNETR(encoder=encoder).to(DEVICE)
         
     # 2. 💡 修正點：先讀取權重！(在套用 DataParallel 之前)
     if os.path.exists(MODEL_WEIGHTS):
@@ -190,3 +232,41 @@ if __name__ == "__main__":
     save_file = f"inference_stitched_{PATIENT_ID}.png"
     plt.savefig(save_file, dpi=300, bbox_inches='tight')
     print(f"🎉 視覺化拼接完成！大區域比較圖已儲存至 {save_file}")
+
+    print("🚀 準備生成 3D 立體模型...")
+    # 取出 3D 空間的預測與 Ground Truth
+    gt_3d_crop = full_mask[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
+    pred_3d_crop = (full_prob_map[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE] > 0.5).astype(np.uint8)
+
+    # ==========================================
+    # === 💡 醫學影像進階必殺技：3D 體積門檻過濾 ===
+    # ==========================================
+    print("🧹 啟動進階後處理：清除 3D 空間中的微小雜訊...")
+    from scipy.ndimage import label
+    
+    # 將 3D 預測網格進行連通域標記
+    labeled_array, num_features = label(pred_3d_crop)
+    
+    if num_features > 0:
+        # 計算每個連通區塊的體積 (像素數量)
+        component_sizes = np.bincount(labeled_array.ravel())
+        component_sizes[0] = 0 # 忽略背景 (標籤 0)
+        
+        # 💡 核心邏輯：設定最小腫瘤體積門檻 (大約 8x8x8 的微小雜訊)
+        MIN_VOXELS = 500 
+        
+        # 找出所有體積「大於等於」門檻的區塊標籤
+        valid_labels = np.where(component_sizes >= MIN_VOXELS)[0]
+        
+        # 使用 np.isin 一次性保留所有符合條件的腫瘤，剔除微小雜訊
+        pred_3d_crop = np.isin(labeled_array, valid_labels).astype(np.uint8)
+        
+        removed_count = num_features - len(valid_labels)
+        print(f"✨ 清理完成！保留了 {len(valid_labels)} 顆有效腫瘤實體，移除了 {removed_count} 個微小假陽性碎屑。")
+    # ==========================================
+
+    # 最後，將清理過乾淨的 3D 陣列匯出成 HTML
+    html_save_path = f"3d_mask_{PATIENT_ID.replace('.npy', '')}.html"
+    generate_3d_html(gt_3d_crop, pred_3d_crop, save_path=html_save_path)
+    
+    print("✅ 產線結束！趕快把 HTML 抓下來看看你的模型切得怎麼樣吧！")

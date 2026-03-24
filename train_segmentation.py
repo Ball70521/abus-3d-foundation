@@ -103,12 +103,28 @@ if __name__ == "__main__":
         
         optimizer.zero_grad() 
         
+        decay_factor = (1.0 - (epoch / config.epochs)) ** 2 
+        weight_ds2 = 0.5 * decay_factor
+        weight_ds3 = 0.25 * decay_factor
+        
         for batch_idx, (batch_imgs, batch_masks) in enumerate(dataloader):
             batch_imgs, batch_masks = batch_imgs.to(device), batch_masks.to(device)
             
-            logits = segmenter(batch_imgs)
-            ce_loss, dice_score, loss = criterion(logits, batch_masks)
+            outputs = segmenter(batch_imgs)
             
+            if isinstance(outputs, tuple):
+                logits, ds2_logits, ds3_logits = outputs
+                
+                ce_loss, dice_score, loss_main = criterion(logits, batch_masks)
+                _, _, loss_ds2 = criterion(ds2_logits, batch_masks)
+                _, _, loss_ds3 = criterion(ds3_logits, batch_masks)
+                
+                # 💡 套用動態權重！
+                loss = loss_main + (weight_ds2 * loss_ds2) + (weight_ds3 * loss_ds3)
+            else:
+                logits = outputs
+                ce_loss, dice_score, loss = criterion(logits, batch_masks)
+                
             loss = loss / config.accumulation_steps 
             loss.backward()
             

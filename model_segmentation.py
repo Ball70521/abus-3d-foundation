@@ -3,7 +3,6 @@ import torch.nn as nn
 from model_swin_encoder import ABUS_3D_SwinEncoder
 
 class SingleConv3D(nn.Module):
-    """輕量級 3D 卷積基礎塊，使用 BatchNorm 保護超音波對比度"""
     def __init__(self, in_ch, out_ch):
         super().__init__()
         self.conv = nn.Sequential(
@@ -15,7 +14,6 @@ class SingleConv3D(nn.Module):
         return self.conv(x)
 
 class SpatialAttention3D(nn.Module):
-    """專對付超音波聲影的輕量級空間注意力機制"""
     def __init__(self, kernel_size=7):
         super().__init__()
         assert kernel_size in (3, 7), 'kernel size must be 3 or 7'
@@ -35,30 +33,29 @@ class ABUS_Swin_UNETR(nn.Module):
         super().__init__()
         self.encoder = encoder
         
+        # 退回最穩定的 SingleConv3D 瓶頸
         self.dec_base = SingleConv3D(768, 384)
 
-        # Stage 1: 結合 f3 
         self.up_1 = nn.Upsample(scale_factor=2, mode='trilinear', align_corners=False)
         self.dec_1 = SingleConv3D(384 + 384, 192)
 
-        # Stage 2: 結合 f2 
         self.up_2 = nn.Upsample(scale_factor=2, mode='trilinear', align_corners=False)
         self.dec_2 = SingleConv3D(192 + 192, 96)
+        # 深層監督 1：在 Stage 2 開設監考分支
+        self.ds2_conv = nn.Conv3d(96, num_classes, kernel_size=1)
 
-        # Stage 3: ✂️ 拒收 f1，阻絕雜訊
         self.up_3 = nn.Upsample(scale_factor=2, mode='trilinear', align_corners=False)
-        self.dec_3 = SingleConv3D(96, 48)
+        self.dec_3 = SingleConv3D(96, 48) # ✂️ 拒收 f1
+        # 深層監督 2：在 Stage 3 開設監考分支
+        self.ds3_conv = nn.Conv3d(48, num_classes, kernel_size=1)
 
-        # Stage 4: ✂️ 拒收 f0，阻絕雜訊
         self.up_4 = nn.Upsample(scale_factor=2, mode='trilinear', align_corners=False)
-        self.dec_4 = SingleConv3D(48, 32)
+        self.dec_4 = SingleConv3D(48, 32) # ✂️ 拒收 f0
         
-        # 結合原始影像，保留最終邊界銳利度
         self.up_5 = nn.Upsample(scale_factor=(2, 4, 4), mode='trilinear', align_corners=False)
         self.proj_raw = SingleConv3D(1, 16)
         self.dec_final = SingleConv3D(32 + 16, 16)
         
-        # 掛載武器
         self.spatial_att = SpatialAttention3D(kernel_size=7)
         self.out_conv = nn.Conv3d(16, num_classes, kernel_size=1)
 
@@ -66,24 +63,12 @@ class ABUS_Swin_UNETR(nn.Module):
         print(f"🌟 啟動智慧型換腦手術: 載入 Foundation Model 權重 {weight_path} ...")
         state_dict = torch.load(weight_path, map_location=device)
         clean_dict = {k.replace('module.', ''): v for k, v in state_dict.items()}
-        
-        encoder_weights = {}
-        for k, v in clean_dict.items():
-            if k.startswith('encoder.'):
-                new_k = k.replace('encoder.', '')
-                if new_k == 'mask_token':
-                    continue
-                encoder_weights[new_k] = v
-                
-        missing_keys, unexpected_keys = self.encoder.load_state_dict(encoder_weights, strict=False)
+        encoder_weights = {k.replace('encoder.', ''): v for k, v in clean_dict.items() if k.startswith('encoder.') and 'mask_token' not in k}
+        self.encoder.load_state_dict(encoder_weights, strict=False)
         print(f"📊 成功移植 {len(encoder_weights)} 個神經層參數到 Swin Encoder！")
 
     def forward(self, x):
         features = self.encoder(x, extract_features=True)
-        
-        # 強制記憶體連續化，避免底層報錯
-        f0 = features[0].contiguous()
-        f1 = features[1].contiguous()
         f2 = features[2].contiguous()
         f3 = features[3].contiguous()
         f4 = features[4].contiguous()
@@ -97,12 +82,12 @@ class ABUS_Swin_UNETR(nn.Module):
         out = self.up_2(out)
         out = torch.cat([out, f2], dim=1)
         out = self.dec_2(out) 
+        out_ds2 = out 
 
-        # ✂️ 拒絕拼接 f1
         out = self.up_3(out)
         out = self.dec_3(out) 
+        out_ds3 = out 
 
-        # ✂️ 拒絕拼接 f0
         out = self.up_4(out)
         out = self.dec_4(out) 
         
@@ -113,4 +98,11 @@ class ABUS_Swin_UNETR(nn.Module):
 
         out = self.spatial_att(out)
         logits = self.out_conv(out)
-        return logits
+
+        if self.training:
+            target_size = x.shape[2:]
+            ds2_logits = nn.functional.interpolate(self.ds2_conv(out_ds2), size=target_size, mode='trilinear', align_corners=False)
+            ds3_logits = nn.functional.interpolate(self.ds3_conv(out_ds3), size=target_size, mode='trilinear', align_corners=False)
+            return logits, ds2_logits, ds3_logits
+        else:
+            return logits

@@ -7,7 +7,7 @@ class ABUS_3D_SwinEncoder(SwinTransformer):
     專為分割微調設計的 Swin Encoder。
     繼承 MONAI 官方架構，保留預訓練的絕對位置編碼 (APE)，但拔除 MAE 遮蔽邏輯。
     """
-    def __init__(self, img_size=(32, 128, 128), patch_size=(2, 4, 4), in_chans=1, embed_dim=48, depths=(2, 2, 2, 2), num_heads=(3, 6, 12, 24), *args, **kwargs):
+    def __init__(self, img_size=(32, 128, 128), patch_size=(4, 4, 4), in_chans=1, embed_dim=48, depths=(2, 2, 2, 2), num_heads=(3, 6, 12, 24), *args, **kwargs):
         super().__init__(
             in_chans=in_chans,
             embed_dim=embed_dim,

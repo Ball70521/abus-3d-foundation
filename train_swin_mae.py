@@ -41,9 +41,9 @@ class ABUS_Unlabeled_Dataset(Dataset):
             d, h, w = img.shape
 
         # MAE 預訓練不需要導航到腫瘤，純隨機裁切讓模型學習全局解剖結構
-        start_d = np.random.randint(0, d - cd + 1)
-        start_h = np.random.randint(0, h - ch + 1)
-        start_w = np.random.randint(0, w - cw + 1)
+        start_d = np.random.randint(0, max(1, d - cd + 1))
+        start_h = np.random.randint(0, max(1, h - ch + 1))
+        start_w = np.random.randint(0, max(1, w - cw + 1))
 
         img_crop = img[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
         
@@ -61,23 +61,24 @@ if __name__ == "__main__":
     # 1. 參數設定與 WandB 初始化
     wandb.init(
         project="ABUS_Foundation_Model",
-        name="SwinMAE_Pretrain_TubeMask0.75", 
+        name="SwinMAE_Isotropic_True3D_Norm", 
         config={
-            "learning_rate": 1.5e-4, # MAE 標準學習率
+            "learning_rate": 1.5e-4, 
             "weight_decay": 0.05,
             "epochs": 400,
-            "batch_size": 4,         # 3D Swin 較吃顯存，單卡設 2~4，搭配梯度累加
-            "accumulation_steps": 8, # 虛擬 Batch Size = 4 * 2卡 * 8 = 64
-            "crop_size": (32, 128, 128),
-            "mask_ratio": 0.75,      # 先挑戰高難度，不行再降回 0.5
-            "warmup_epochs": 40
+            "batch_size": 4, 
+            "accumulation_steps": 8, 
+            "crop_size": (64, 64, 64), 
+            "mask_ratio": 0.75, 
+            "warmup_epochs": 40,
+            "run_name": "Isotropic_True3D_Norm"
         }
     )
     config = wandb.config
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     # 💡 指向你指定的資料位置 (若你有更大的 unlabel pool 可以直接改這裡)
-    IMG_DIR = "/data/flyang_storage/ABUSdata/datasets/pretrain_105G"
+    IMG_DIR = "/data/flyang_storage/ABUSdata/datasets/pretrain_fix"
     
     dataset = ABUS_Unlabeled_Dataset(img_dir=IMG_DIR, crop_size=config.crop_size)
     dataloader = DataLoader(dataset, batch_size=config.batch_size, shuffle=True, num_workers=8, pin_memory=True, drop_last=True)
@@ -151,13 +152,15 @@ if __name__ == "__main__":
         os.makedirs("weights", exist_ok=True)
         
         # 儲存 Latest
-        latest_path = os.path.join("weights", "swin_mae_latest.pth")
+        save_latest = f"swin_mae_{config.run_name}_latest.pth"
+        latest_path = os.path.join("weights", save_latest)
         torch.save(model.module.state_dict() if isinstance(model, nn.DataParallel) else model.state_dict(), latest_path)
         
         # 儲存 Best
         if avg_loss < best_loss:
             best_loss = avg_loss
-            best_path = os.path.join("weights", "swin_mae_best.pth")
+            save_best = f"swin_mae_{config.run_name}_best.pth"
+            best_path = os.path.join("weights", save_best)
             torch.save(model.module.state_dict() if isinstance(model, nn.DataParallel) else model.state_dict(), best_path)
             print(f"🎉 發現更低的 Loss，已更新最佳權重至 {best_path}")
 

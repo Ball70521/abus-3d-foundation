@@ -1,12 +1,39 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from monai.networks.nets.swin_unetr import SwinTransformer
+
+
+class GaussianBlur3D(nn.Module):
+    """
+    3D 高斯模糊濾鏡 (無需訓練權重，純數學運算)
+    """
+    def __init__(self, channels=1, kernel_size=5, sigma=1.0):
+        super().__init__()
+        self.channels = channels
+        self.padding = kernel_size // 2
+        
+        # 1. 建立 1D 高斯核
+        x = torch.arange(kernel_size).float() - kernel_size // 2
+        g1d = torch.exp(-(x ** 2) / (2 * sigma ** 2))
+        g1d = g1d / g1d.sum()
+        
+        # 2. 擴張為 3D 高斯核: (D, H, W)
+        g3d = g1d.view(-1, 1, 1) * g1d.view(1, -1, 1) * g1d.view(1, 1, -1)
+        
+        # 3. 轉換為 PyTorch Conv3d 需要的權重格式: (out_channels, in_channels/groups, D, H, W)
+        weight = g3d.expand(channels, 1, kernel_size, kernel_size, kernel_size)
+        self.weight = nn.Parameter(weight, requires_grad=False)
+
+    def forward(self, x):
+        # 使用 depthwise convolution 進行高速 3D 模糊
+        return F.conv3d(x, self.weight, padding=self.padding, groups=self.channels)
 
 class ABUS_SwinMAE_Encoder(SwinTransformer):
     """
     繼承 MONAI 官方的 SwinTransformer，並魔改加入 MAE 預訓練機制。
     """
-    def __init__(self, img_size=(32, 128, 128), patch_size=(2, 4, 4), in_chans=1, embed_dim=48, depths=(2, 2, 2, 2), num_heads=(3, 6, 12, 24), *args, **kwargs):
+    def __init__(self, img_size=(32, 128, 128), patch_size=(4, 4, 4), in_chans=1, embed_dim=48, depths=(2, 2, 2, 2), num_heads=(3, 6, 12, 24), *args, **kwargs):
         # 初始化 MONAI 官方的 Swin
         super().__init__(
             in_chans=in_chans,
@@ -35,23 +62,26 @@ class ABUS_SwinMAE_Encoder(SwinTransformer):
         nn.init.trunc_normal_(self.mask_token, std=.02)
         nn.init.trunc_normal_(self.absolute_pos_embed, std=.02)
 
-    def generate_tube_mask(self, B, D, H, W, mask_ratio, device):
+    def generate_3d_mask(self, B, D, H, W, mask_ratio, device):
         """
-        💡 魔改 3：3D Tube Masking (管狀遮蔽)
+        💡 升級版：真 3D 隨機遮罩 (True 3D Random Masking)
+        讓模型在真正的 3D 空間中尋找解剖學線索，而非依賴相鄰切片作弊。
         """
-        N_2d = H * W
-        num_mask = int(N_2d * mask_ratio)
+        N_3d = D * H * W # 計算 3D 空間的總 Token 數
+        num_mask = int(N_3d * mask_ratio)
         
-        noise = torch.rand(B, N_2d, device=device)
+        # 在 3D 空間中產生完全隨機的雜訊
+        noise = torch.rand(B, N_3d, device=device)
         ids_shuffle = torch.argsort(noise, dim=1)
         ids_restore = torch.argsort(ids_shuffle, dim=1)
         
-        mask_2d = torch.ones([B, N_2d], device=device)
-        mask_2d[:, :num_mask] = 0
-        mask_2d = torch.gather(mask_2d, dim=1, index=ids_restore)
+        # 產生遮罩 (0為被遮蔽，1為保留)
+        mask_1d = torch.ones([B, N_3d], device=device)
+        mask_1d[:, :num_mask] = 0
+        mask_1d = torch.gather(mask_1d, dim=1, index=ids_restore)
         
-        mask_2d = mask_2d.view(B, 1, H, W)
-        mask_3d = mask_2d.unsqueeze(2).expand(-1, -1, D, -1, -1)
+        # 變形回 3D 特徵圖的形狀
+        mask_3d = mask_1d.view(B, 1, D, H, W)
         
         return mask_3d.bool()
 
@@ -69,8 +99,8 @@ class ABUS_SwinMAE_Encoder(SwinTransformer):
         # 2. 注入絕對位置編碼
         x = x + self.absolute_pos_embed
         
-        # 3. 產生 Tube Mask 並進行替換
-        mask_bool = self.generate_tube_mask(B, D, H, W, mask_ratio, x.device)
+        # 3. 產生 True 3D Mask 並進行替換
+        mask_bool = self.generate_3d_mask(B, D, H, W, mask_ratio, x.device)
         mask_tokens = self.mask_token.expand(B, -1, D, H, W)
         x_masked = torch.where(mask_bool, x, mask_tokens)
         
@@ -96,9 +126,9 @@ class ABUS_SwinMAE_Encoder(SwinTransformer):
 # ==========================================
 if __name__ == "__main__":
     print("🚀 正在初始化 魔改版 3D Swin-MAE Encoder...")
-    model = ABUS_SwinMAE_Encoder(img_size=(32, 128, 128))
+    model = ABUS_SwinMAE_Encoder(img_size=(64, 64, 64))
     
-    dummy_input = torch.randn(2, 1, 32, 128, 128)
+    dummy_input = torch.randn(2, 1, 64, 64, 64)
     x_patch = model.patch_embed(dummy_input)[0] if isinstance(model.patch_embed(dummy_input), tuple) else model.patch_embed(dummy_input)
     B, C, D, H, W = x_patch.shape
     

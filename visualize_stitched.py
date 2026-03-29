@@ -11,6 +11,7 @@ from tqdm import tqdm
 # 💡 新增 3D 網格生成需要的套件
 import plotly.graph_objects as go
 from skimage.measure import marching_cubes
+from scipy import ndimage  # 💡 確保引入 scipy.ndimage 進行形態學運算
 
 # 💡 修正 1：換成我們最新練出 0.5088 佳績的 Swin 架構！
 from model_swin_encoder import ABUS_3D_SwinEncoder
@@ -18,19 +19,48 @@ from model_segmentation import ABUS_Swin_UNETR
 
 # --- 設定區 ---
 # 💡 直接對齊你原本訓練用的資料夾！
-IMG_DIR = "../ABUSdata/datasets/finetune_public_fixed/train_images"
-MASK_DIR = "../ABUSdata/datasets/finetune_public_fixed/train_masks"
+IMG_DIR = "../ABUSdata/datasets/finetune_fix/train_images"
+MASK_DIR = "../ABUSdata/datasets/finetune_fix/train_masks"
 
 # 💡 挑選一個你想看的病人檔名 (例如 case_001.npy)
 PATIENT_ID = "case_001.npy" 
 # 💡 載入你練好的最佳模型 (用 fold5 考出來的那個)
-MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_swin_fm_v1.pth")
+MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_isotropic_fm_v1.pth")
 
-PATCH_SIZE = (32, 128, 128)
-# 💡 重疊度，設為 Patch 的 1/2，接縫處才滑順
-STRIDE = (16, 64, 64) 
+PATCH_SIZE = (64, 64, 64)
+STRIDE = (32, 32, 32)
 DISPLAY_CROP_SIZE = 256 # 視覺化時裁切的大正方形大小
+
 DEVICE = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+THREADHOLD = 0.5
+from scipy import ndimage
+import numpy as np
+
+# ==========================================
+# 💡 純淨版過濾器：只清垃圾，不改形狀
+# ==========================================
+def clean_eggshells(pred_mask, shell_threshold=150):
+    """
+    純粹清除游離的微小假陽性碎殼，保留模型預測出的原始邊緣結構（漢堡麵包）。
+    """
+    print(f"   🧹 啟動純淨版吸塵器：清除體積小於 {shell_threshold} 的微小雜訊殼...")
+    
+    labeled_shells, num_shells = ndimage.label(pred_mask)
+    final_clean_mask = np.zeros_like(pred_mask)
+    
+    if num_shells > 0:
+        shell_sizes = np.bincount(labeled_shells.ravel())
+        shell_sizes[0] = 0 # 忽略背景
+        
+        # 只保留大於門檻的主體邊界
+        valid_shell_labels = np.where(shell_sizes >= shell_threshold)[0]
+        final_clean_mask = np.isin(labeled_shells, valid_shell_labels).astype(np.uint8)
+        
+        print(f"      ✨ 清理完成！保留了 {len(valid_shell_labels)} 個主要邊界結構，移除了 {num_shells - len(valid_shell_labels)} 個微小碎屑。")
+        
+    return final_clean_mask
+
 
 # 1% - 99.9% 正規化 (與訓練時完全一致)
 def normalize_image(img):
@@ -53,8 +83,6 @@ def load_data(patient_filename):
     mask = np.load(mask_path)
     
     return img, mask
-
-# ... (後面的 sliding_window_inference 和 __main__ 完全不用動！) ...
 
 def sliding_window_inference(model, img, patch_size, stride):
     print("🧠 正在啟動滑動視窗推論 (這需要幾分鐘)...")
@@ -88,8 +116,9 @@ def sliding_window_inference(model, img, patch_size, stride):
                     img_patch = normalize_image(img_patch)
                     img_tensor = torch.from_numpy(img_patch).float().unsqueeze(0).unsqueeze(0).to(DEVICE)
                     
-                    # 3. 推論並轉機率 (Sigmoid)
+                    # 3. 推論並轉機率 (Sigmoid 或 Softmax，取決於你的輸出層)
                     logits = model(img_tensor)
+                    # 假設你最後是 2 個 class (背景=0, 腫瘤邊界=1)
                     prob_patch = torch.softmax(logits, dim=1)[:, 1, ...].squeeze(0).cpu().numpy()
                     
                     # 4. 累積加權
@@ -113,9 +142,9 @@ def generate_3d_html(mask_gt, mask_pred, save_path="tumor_3d_view.html"):
             verts, faces, _, _ = marching_cubes(mask_gt, level=0.5)
             fig.add_trace(go.Mesh3d(x=verts[:,0], y=verts[:,1], z=verts[:,2],
                                     i=faces[:,0], j=faces[:,1], k=faces[:,2],
-                                    color='blue', opacity=0.2, name='Ground Truth (Doctor)'))
+                                    color='blue', opacity=0.2, name='Ground Truth (Solid)'))
         except ValueError:
-            pass # 防呆：如果 GT 太小無法生成網格則跳過
+            pass 
 
     # 繪製 Prediction (模型預測：紅色，較不透明)
     if np.any(mask_pred):
@@ -123,7 +152,7 @@ def generate_3d_html(mask_gt, mask_pred, save_path="tumor_3d_view.html"):
             verts, faces, _, _ = marching_cubes(mask_pred, level=0.5)
             fig.add_trace(go.Mesh3d(x=verts[:,0], y=verts[:,1], z=verts[:,2],
                                     i=faces[:,0], j=faces[:,1], k=faces[:,2],
-                                    color='red', opacity=0.7, name='Prediction (Swin-UNETR)'))
+                                    color='red', opacity=0.7, name='Prediction (Filled)'))
         except ValueError:
             pass
 
@@ -132,9 +161,9 @@ def generate_3d_html(mask_gt, mask_pred, save_path="tumor_3d_view.html"):
             xaxis_title='Depth (Z)',
             yaxis_title='Height (Y)',
             zaxis_title='Width (X)',
-            aspectmode='data' # 💡 非常重要：保持超音波真實的物理比例，不要變形
+            aspectmode='data' 
         ),
-        title="3D ABUS Tumor Mask (Blue: Ground Truth, Red: Prediction)",
+        title="3D ABUS Tumor Mask (Blue: GT Solid, Red: Pred Filled)",
         margin=dict(l=0, r=0, b=0, t=40)
     )
     fig.write_html(save_path)
@@ -145,13 +174,13 @@ def generate_3d_html(mask_gt, mask_pred, save_path="tumor_3d_view.html"):
 # 主程式
 # ==========================================
 if __name__ == "__main__":
-    print("🚀 初始化 3D ABUS 拼接推論視覺化...")
+    print("🚀 初始化 3D ABUS 邊緣煉金術視覺化...")
     
     # 1. 載入基本模型
-    encoder = ABUS_3D_SwinEncoder(img_size=(32, 128, 128))
+    encoder = ABUS_3D_SwinEncoder(img_size=(64, 64, 64))
     model = ABUS_Swin_UNETR(encoder=encoder).to(DEVICE)
         
-    # 2. 💡 修正點：先讀取權重！(在套用 DataParallel 之前)
+    # 2. 💡 修正點：先讀取權重！
     if os.path.exists(MODEL_WEIGHTS):
         state_dict = torch.load(MODEL_WEIGHTS, map_location=DEVICE)
         
@@ -202,7 +231,9 @@ if __name__ == "__main__":
     img_slice = full_img[mid_d, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
     gt_slice = full_mask[mid_d, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
     prob_slice = full_prob_map[mid_d, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
-    pred_slice = (prob_slice > 0.5).astype(np.uint8) # 門檻 0.5
+    
+    # 取得原始空心蛋殼預測
+    raw_pred_slice = (prob_slice > THREADHOLD).astype(np.uint8)
 
     # 6. 繪圖 (三個圖得比較，大尺寸版)
     plt.figure(figsize=(18, 6))
@@ -215,58 +246,49 @@ if __name__ == "__main__":
 
     # 圖2: 醫生的 Ground Truth
     plt.subplot(1, 3, 2)
-    plt.title("Ground Truth (Doctor)")
+    plt.title("Ground Truth (Solid)")
     plt.imshow(img_slice, cmap='gray')
     plt.imshow(np.ma.masked_where(gt_slice == 0, gt_slice), cmap='Reds', alpha=0.5, vmin=0, vmax=1)
     plt.axis('off')
 
-    # 圖3: 模型拼接後的預測結果 (門檻 0.5)
+    # 圖3: 模型拼接後 (尚未經過 3D 後處理的原始 2D 切片)
     plt.subplot(1, 3, 3)
-    # 我們這裡展示 Pred，不展示 Heatmap，因為我們要看拼接出的邊緣是否滑順
-    plt.title("Stitched Prediction (Threshold=0.5)")
+    plt.title(f"Raw Stitched Prediction (Eggshell Edge)")
     plt.imshow(img_slice, cmap='gray')
-    plt.imshow(np.ma.masked_where(pred_slice == 0, pred_slice), cmap='Greens', alpha=0.5, vmin=0, vmax=1)
+    plt.imshow(np.ma.masked_where(raw_pred_slice == 0, raw_pred_slice), cmap='Greens', alpha=0.5, vmin=0, vmax=1)
     plt.axis('off')
 
     plt.tight_layout()
     save_file = f"inference_stitched_{PATIENT_ID}.png"
     plt.savefig(save_file, dpi=300, bbox_inches='tight')
-    print(f"🎉 視覺化拼接完成！大區域比較圖已儲存至 {save_file}")
+    print(f"🎉 2D 視覺化拼接完成！大區域比較圖已儲存至 {save_file}")
 
-    print("🚀 準備生成 3D 立體模型...")
-    # 取出 3D 空間的預測與 Ground Truth
+    print("🚀 準備生成 3D 立體模型 (含煉金術後處理)...")
+    # 取得大裁切區域的 Ground Truth 和 預測機率圖
     gt_3d_crop = full_mask[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
-    pred_3d_crop = (full_prob_map[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE] > 0.5).astype(np.uint8)
+    prob_3d_crop = full_prob_map[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
+    
+    # 二值化取得空心蛋殼預測
+    raw_pred_3d_crop = (prob_3d_crop > THREADHOLD).astype(np.uint8)
 
     # ==========================================
-    # === 💡 醫學影像進階必殺技：3D 體積門檻過濾 ===
+    # === 💡 呼叫蛋殼加工廠 ===
     # ==========================================
-    print("🧹 啟動進階後處理：清除 3D 空間中的微小雜訊...")
-    from scipy.ndimage import label
-    
-    # 將 3D 預測網格進行連通域標記
-    labeled_array, num_features = label(pred_3d_crop)
-    
-    if num_features > 0:
-        # 計算每個連通區塊的體積 (像素數量)
-        component_sizes = np.bincount(labeled_array.ravel())
-        component_sizes[0] = 0 # 忽略背景 (標籤 0)
-        
-        # 💡 核心邏輯：設定最小腫瘤體積門檻 (大約 8x8x8 的微小雜訊)
-        MIN_VOXELS = 500 
-        
-        # 找出所有體積「大於等於」門檻的區塊標籤
-        valid_labels = np.where(component_sizes >= MIN_VOXELS)[0]
-        
-        # 使用 np.isin 一次性保留所有符合條件的腫瘤，剔除微小雜訊
-        pred_3d_crop = np.isin(labeled_array, valid_labels).astype(np.uint8)
-        
-        removed_count = num_features - len(valid_labels)
-        print(f"✨ 清理完成！保留了 {len(valid_labels)} 顆有效腫瘤實體，移除了 {removed_count} 個微小假陽性碎屑。")
+    # 這裡的 min_size 可以視情況調整 (例如 500 或 1000)
+    clean_pred_3d_crop = clean_eggshells(raw_pred_3d_crop, shell_threshold=600)
     # ==========================================
+    
+    # 💡 順便幫你算一個實體 Dice 分數印出來看！
+    intersection = np.sum(clean_pred_3d_crop * gt_3d_crop)
+    union = np.sum(clean_pred_3d_crop) + np.sum(gt_3d_crop)
+    if union > 0:
+        actual_dice = (2.0 * intersection) / union
+        print(f"🏆 經過蛋殼灌漿後的真實 Volume Dice Score: {actual_dice:.4f}")
+    else:
+        print("⚠️ 此區域沒有預測結果與 GT。")
 
-    # 最後，將清理過乾淨的 3D 陣列匯出成 HTML
-    html_save_path = f"3d_mask_{PATIENT_ID.replace('.npy', '')}.html"
-    generate_3d_html(gt_3d_crop, pred_3d_crop, save_path=html_save_path)
+    # 匯出 HTML (將藍色 GT 與 紅色灌滿的預測 畫在一起)
+    html_save_path = f"3d_mask_{PATIENT_ID.replace('.npy', '')}_filled.html"
+    generate_3d_html(gt_3d_crop, clean_pred_3d_crop, save_path=html_save_path)
     
-    print("✅ 產線結束！趕快把 HTML 抓下來看看你的模型切得怎麼樣吧！")
+    print("✅ 產線結束！趕快打開 HTML 看看紅色實心球有沒有完美包覆藍色腫瘤！")

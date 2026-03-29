@@ -3,22 +3,44 @@ import torch.nn as nn
 import torch.nn.functional as F
 from model_swin_mae import ABUS_SwinMAE_Encoder # 引入我們剛才寫好的 Encoder
 
-class ABUS_MAE_Decoder(nn.Module):
+# ==========================================
+# 💡 核心排毒模組：3D 高斯模糊濾鏡
+# ==========================================
+class GaussianBlur3D(nn.Module):
     """
-    極輕量級的 3D CNN 解碼器，專門用來將特徵還原成原始影像。
-    這裡採用簡單的轉置卷積 (ConvTranspose3d) 逐層放大。
+    3D 高斯模糊濾鏡 (無需訓練權重，純數學運算)
+    用來抹平超音波散斑雜訊，產生乾淨的 Target
     """
-    def __init__(self, embed_dim=768, out_chans=1):
+    def __init__(self, channels=1, kernel_size=5, sigma=1.0):
         super().__init__()
-        # 接收 Swin Encoder 最深層的特徵 f4 (通常通道數為 768)
+        self.channels = channels
+        self.padding = kernel_size // 2
+        
+        # 1. 建立 1D 高斯核
+        x = torch.arange(kernel_size).float() - kernel_size // 2
+        g1d = torch.exp(-(x ** 2) / (2 * sigma ** 2))
+        g1d = g1d / g1d.sum()
+        
+        # 2. 擴張為 3D 高斯核: (D, H, W)
+        g3d = g1d.view(-1, 1, 1) * g1d.view(1, -1, 1) * g1d.view(1, 1, -1)
+        
+        # 3. 轉換為 PyTorch Conv3d 需要的權重格式: (out_channels, in_channels/groups, D, H, W)
+        weight = g3d.expand(channels, 1, kernel_size, kernel_size, kernel_size)
+        self.weight = nn.Parameter(weight, requires_grad=False)
+
+    def forward(self, x):
+        return F.conv3d(x, self.weight, padding=self.padding, groups=self.channels)
+
+
+class ABUS_MAE_Decoder(nn.Module):
+    def __init__(self, img_size=(64, 64, 64), embed_dim=768, out_chans=1):
+        super().__init__()
         self.up1 = nn.ConvTranspose3d(embed_dim, 384, kernel_size=2, stride=2)
         self.up2 = nn.ConvTranspose3d(384, 192, kernel_size=2, stride=2)
         self.up3 = nn.ConvTranspose3d(192, 96, kernel_size=2, stride=2)
         self.up4 = nn.ConvTranspose3d(96, 48, kernel_size=2, stride=2)
         
-        # 最終輸出還原回 1 個通道 (超音波影像)，並將空間維度調整回原本的 32x128x128
-        # Swin 預設的 Patch Partition 可能會讓 Z 軸縮小或不變，這裡使用 Upsample 確保對齊
-        self.final_up = nn.Upsample(size=(32, 128, 128), mode='trilinear', align_corners=False)
+        self.final_up = nn.Upsample(size=img_size, mode='trilinear', align_corners=False)
         self.head = nn.Conv3d(48, out_chans, kernel_size=3, padding=1)
 
     def forward(self, x):
@@ -30,39 +52,46 @@ class ABUS_MAE_Decoder(nn.Module):
         x = self.head(x)
         return x
 
+
 class ABUS_3D_SwinMAE(nn.Module):
-    """
-    MAE 預訓練產線的頂層司令部，負責調度 Encoder、Decoder 與 Loss 計算。
-    """
-    def __init__(self, img_size=(32, 128, 128)):
+    def __init__(self, img_size=(64, 64, 64)): 
         super().__init__()
         self.encoder = ABUS_SwinMAE_Encoder(img_size=img_size)
+        self.decoder = ABUS_MAE_Decoder(img_size=img_size, embed_dim=768, out_chans=1)
         
-        # Swin-UNETR Base 輸出的最深層特徵維度預設為 768
-        self.decoder = ABUS_MAE_Decoder(embed_dim=768, out_chans=1)
-
+        # 💡 註冊高斯模糊濾鏡 (會自動跟隨模型被送進 GPU)
+        self.blur_filter = GaussianBlur3D(channels=1, kernel_size=5, sigma=1.0)
+        
     def forward_loss(self, imgs, pred, mask_bool):
         """
-        核心機制：只計算被遮蔽 (Masked) 區域的 MSE Loss
+        目標標準化 (Target Normalization) + 平滑目標 (Target Smoothing) + MSE Loss
         """
-        # 1. 確保 mask_bool 的尺寸與原圖一致
-        # mask_bool 目前是 [B, 1, D_grid, H_grid, W_grid]，需要放大回原圖大小
+        # 1. 將 mask 放大回原圖大小 (0代表被遮蔽，1代表保留)
         mask_upscaled = F.interpolate(mask_bool.float(), size=imgs.shape[2:], mode='nearest')
         
-        # 2. 計算所有像素的平方誤差
-        loss = (pred - imgs) ** 2
+        # ==========================================
+        # 💡 2. 竄改標準答案：抹平雜訊
+        # ==========================================
+        with torch.no_grad():
+            smoothed_imgs = self.blur_filter(imgs)
+            
+        # 3. Target Normalization：針對「平滑後的乾淨影像」進行標準化
+        mean = smoothed_imgs.mean(dim=[2, 3, 4], keepdim=True)
+        var = smoothed_imgs.var(dim=[2, 3, 4], keepdim=True)
+        imgs_norm = (smoothed_imgs - mean) / (var + 1e-6)**.5
         
-        # 3. 施加遮罩：把沒有被遮擋的區域 Loss 歸零
-        # 記得：mask_bool 中 0 代表被遮蔽，1 代表保留。
-        # MAE 是要算「被遮蔽」的地方，所以要用 (1 - mask)
+        # 4. 計算預測值與「乾淨標準答案」的平方誤差
+        loss = (pred - imgs_norm) ** 2
+        
+        # 5. 施加遮罩：把沒有被遮擋的區域 Loss 歸零
         target_mask = 1.0 - mask_upscaled
         loss = loss * target_mask
         
-        # 4. 計算平均值 (只除以被遮蔽的像素總數)
+        # 6. 計算平均值
         return loss.sum() / (target_mask.sum() + 1e-5)
 
     def forward(self, imgs, mask_ratio=0.75):
-        # 1. Encoder 進行管狀遮蔽與特徵提取
+        # 1. Encoder 進行管狀遮蔽與特徵提取 (注意：這裡餵進去的還是原始充滿雜訊的 imgs)
         features, mask_bool = self.encoder.forward_encoder(imgs, mask_ratio=mask_ratio)
         
         # 取出最深層的語意特徵 f4
@@ -80,16 +109,16 @@ class ABUS_3D_SwinMAE(nn.Module):
 # 測試區塊 (單元測試)
 # ==========================================
 if __name__ == "__main__":
-    print("🚀 啟動 3D Swin-MAE 產線閉環測試...")
-    model = ABUS_3D_SwinMAE()
+    print("🚀 啟動 3D Swin-MAE 產線閉環測試 (含高斯模糊排毒機制)...")
     
-    # 模擬輸入：Batch Size=2 的 3D 超音波影像
-    dummy_imgs = torch.randn(2, 1, 32, 128, 128)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = ABUS_3D_SwinMAE(img_size=(64, 64, 64)).to(device)
     
-    # 前向傳播
+    dummy_imgs = torch.randn(2, 1, 64, 64, 64).to(device)
+    
     loss, pred, mask_bool = model(dummy_imgs, mask_ratio=0.75)
     
     print(f"📦 輸入影像形狀: {dummy_imgs.shape}")
     print(f"🎯 重建影像形狀: {pred.shape}")
     print(f"🔥 重建 Loss 值: {loss.item():.4f}")
-    print("✅ 產線閉環成功！Encoder -> Decoder -> Loss 皆無縫接軌。")
+    print("✅ 產線閉環成功！Target Smoothing 機制運作正常。")

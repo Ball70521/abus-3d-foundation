@@ -12,7 +12,7 @@ from dataset_seg_fixed import ABUS_MultiFile_Dataset
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_segmentation import ABUS_Swin_UNETR
 
-PRETRAINED_PATH = "weights/swin_mae_V3_Edge_best.pth"
+PRETRAINED_PATH = "weights/swin_mae_V3_Enhanced_Edge_best.pth"
 
 class TverskyFocal_Loss(nn.Module):
     # 💡 致命參數設定：
@@ -61,9 +61,9 @@ if __name__ == "__main__":
 
     wandb.init(
         project="ABUS_3D_Segmentation",
-        name=f"Finetune_Isotropic_Fold_{args.fold}",
+        name=f"Finetune_V3_Enhanced_Solid_Fold_{args.fold}",
         config={
-            "learning_rate_encoder": 3e-4, 
+            "learning_rate_encoder": 3e-5, 
             "learning_rate_decoder": 3e-4, 
             "epochs": 300,
             "batch_size": 4,               
@@ -72,7 +72,7 @@ if __name__ == "__main__":
             "pos_ratio": 0.4,
             "architecture": "3D_Swin_UNETR",
             "pretrained": PRETRAINED_PATH,
-            "save_tag": "isotropic_fm_v1"
+            "save_tag": "v3_enhanced_edge"
         }
     )
     config = wandb.config
@@ -96,7 +96,7 @@ if __name__ == "__main__":
         segmenter = nn.DataParallel(segmenter)
     segmenter = segmenter.to(device)
 
-    criterion = TverskyFocal_Loss(alpha=0.3, beta=0.7, gamma=2.0)
+    criterion = TverskyFocal_Loss(alpha=0.5, beta=0.5, gamma=2.0)
 
     encoder_params, decoder_params = [], []
     for name, param in segmenter.named_parameters():

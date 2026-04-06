@@ -56,12 +56,12 @@ class ABUS_Unlabeled_Dataset(Dataset):
 # 🚀 主訓練迴圈
 # ==========================================
 if __name__ == "__main__":
-    print("🌟 啟動 Foundation Model: 3D Swin-MAE 預訓練產線...")
+    print("🌟 啟動 Foundation Model: Pure V3 (純幾何邊緣) 預訓練產線...")
 
     # 1. 參數設定與 WandB 初始化
     wandb.init(
         project="ABUS_Foundation_Model",
-        name="SwinMAE_Isotropic_True3D_Norm", 
+        name="SwinMAE_V3_Enhanced_Edge", 
         config={
             "learning_rate": 1.5e-4, 
             "weight_decay": 0.05,
@@ -71,7 +71,7 @@ if __name__ == "__main__":
             "crop_size": (64, 64, 64), 
             "mask_ratio": 0.75, 
             "warmup_epochs": 40,
-            "run_name": "Isotropic_True3D_Norm"
+            "run_name": "V3_Enhanced_Edge" 
         }
     )
     config = wandb.config

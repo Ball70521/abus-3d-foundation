@@ -25,7 +25,7 @@ MASK_DIR = "../ABUSdata/datasets/finetune_fix/train_masks"
 # 💡 挑選一個你想看的病人檔名 (例如 case_001.npy)
 PATIENT_ID = "case_001.npy" 
 # 💡 載入你練好的最佳模型 (用 fold5 考出來的那個)
-MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_vqvae_solid_attn.pth")
+MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_simmim_solid_attn.pth")
 
 PATCH_SIZE = (64, 64, 64)
 STRIDE = (32, 32, 32)
@@ -132,38 +132,112 @@ def sliding_window_inference(model, img, patch_size, stride):
     prob_map = prob_map / (cnt_map + 1e-8)
     return prob_map
 
-def generate_3d_html(mask_gt, mask_pred, save_path="tumor_3d_view.html"):
-    print("🕸️ 正在萃取 3D 腫瘤表面網格 (Marching Cubes)...")
+def generate_3d_html(mask_gt, mask_pred, raw_img=None, save_path="tumor_3d_view.html"):
+    print("🕸️ 正在萃取 3D 腫瘤表面網格與正交切片...")
+    import plotly.graph_objects as go
+    from skimage.measure import marching_cubes
     fig = go.Figure()
 
-    # 繪製 Ground Truth (醫生標註：藍色，半透明)
+    # --- 1. Ground Truth (醫生標註：藍色，半透明網格) ---
     if np.any(mask_gt):
         try:
             verts, faces, _, _ = marching_cubes(mask_gt, level=0.5)
             fig.add_trace(go.Mesh3d(x=verts[:,0], y=verts[:,1], z=verts[:,2],
                                     i=faces[:,0], j=faces[:,1], k=faces[:,2],
-                                    color='blue', opacity=0.2, name='Ground Truth (Solid)'))
+                                    color='blue', 
+                                    opacity=0.4, # 💡 從 0.3 稍微調高到 0.4
+                                    name='Ground Truth'))
         except ValueError:
-            pass 
+            pass
 
-    # 繪製 Prediction (模型預測：紅色，較不透明)
+    # --- 2. Prediction (紅色) ---
     if np.any(mask_pred):
         try:
             verts, faces, _, _ = marching_cubes(mask_pred, level=0.5)
             fig.add_trace(go.Mesh3d(x=verts[:,0], y=verts[:,1], z=verts[:,2],
                                     i=faces[:,0], j=faces[:,1], k=faces[:,2],
-                                    color='red', opacity=0.7, name='Prediction (Filled)'))
+                                    color='red', 
+                                    opacity=1.0,  # 💡 絕對不透明
+                                    name='Prediction',
+                                    # 💡 加上光澤材質，讓它看起來像實體的塑膠或黏土
+                                    lighting=dict(ambient=0.5, diffuse=0.8, roughness=0.1, specular=0.5, fresnel=0.2),
+                                    lightposition=dict(x=100, y=100, z=0)
+                                    ))
         except ValueError:
             pass
+
+    # --- 3. 💡 修復：完美對齊的超音波正交切片 ---
+    # --- 3. 💡 修復：完美對齊的超音波正交切片 ---
+    if raw_img is not None:
+        d, h, w = raw_img.shape
+        
+        # 尋找腫瘤的中心點
+        if np.any(mask_gt):
+            center_idx = np.where(mask_gt > 0)
+        elif np.any(mask_pred):
+            center_idx = np.where(mask_pred > 0)
+        else:
+            center_idx = (np.array([d//2]), np.array([h//2]), np.array([w//2]))
+            
+        mid_d = int(np.mean(center_idx[0]))
+        mid_h = int(np.mean(center_idx[1]))
+        mid_w = int(np.mean(center_idx[2]))
+
+        # 確保數值在 0.0 ~ 1.0 之間
+        img_norm = normalize_image(raw_img)
+
+        # ==========================================
+        # 🌟 視覺增強魔法陣 🌟
+        # 1. Gamma 校正：讓暗部的組織細節浮現出來 (數值越小，暗部越亮)
+        img_norm = np.power(img_norm, 0.6) 
+        
+        # 💡 將切片的透明度從 0.85 降到 0.5 或 0.6
+        # 這樣切片會變成類似「半透明毛玻璃」，實心紅色腫瘤就能輕易穿透它！
+        DISPLAY_OPACITY = 0.5  
+        DISPLAY_CMAX = 0.8
+        # ==========================================
+
+        # A. 軸向切片 (Axial)
+        y_d, z_d = np.mgrid[0:h, 0:w]
+        x_d = np.full_like(y_d, mid_d)
+        slice_d = img_norm[mid_d, :, :]
+        fig.add_trace(go.Surface(x=x_d, y=y_d, z=z_d, surfacecolor=slice_d, 
+                                 colorscale='gray', cmin=0, cmax=DISPLAY_CMAX, showscale=False, opacity=DISPLAY_OPACITY, name='Axial Slice'))
+
+        # B. 冠狀切片 (Coronal)
+        x_h, z_h = np.mgrid[0:d, 0:w]
+        y_h = np.full_like(x_h, mid_h)
+        slice_h = img_norm[:, mid_h, :]
+        fig.add_trace(go.Surface(x=x_h, y=y_h, z=z_h, surfacecolor=slice_h, 
+                                 colorscale='gray', cmin=0, cmax=DISPLAY_CMAX, showscale=False, opacity=DISPLAY_OPACITY, name='Coronal Slice'))
+
+        # C. 矢狀切片 (Sagittal)
+        x_w, y_w = np.mgrid[0:d, 0:h]
+        z_w = np.full_like(x_w, mid_w)
+        slice_w = img_norm[:, :, mid_w]
+        fig.add_trace(go.Surface(x=x_w, y=y_w, z=z_w, surfacecolor=slice_w, 
+                                 colorscale='gray', cmin=0, cmax=DISPLAY_CMAX, showscale=False, opacity=DISPLAY_OPACITY, name='Sagittal Slice'))
+
+    max_dim = max(d, h, w)
+    # 依照你的座標對應：x是Depth, y是Height, z是Width
+    true_ratio = dict(
+        x=d / max_dim, 
+        y=h / max_dim, 
+        z=w / max_dim  
+    )
 
     fig.update_layout(
         scene=dict(
             xaxis_title='Depth (Z)',
             yaxis_title='Height (Y)',
             zaxis_title='Width (X)',
-            aspectmode='data' 
+            aspectmode='manual',      # 💡 放棄 cube，改用手動模式
+            aspectratio=true_ratio,   # 💡 鎖定最真實的解剖學物理比例
+            camera=dict(
+                eye=dict(x=1.2, y=1.2, z=1.2) 
+            )
         ),
-        title="3D ABUS Tumor Mask (Blue: GT Solid, Red: Pred Filled)",
+        title="3D ABUS Tumor with Orthogonal Slices (True 1:1:1 Scale)",
         margin=dict(l=0, r=0, b=0, t=40)
     )
     fig.write_html(save_path)
@@ -263,19 +337,18 @@ if __name__ == "__main__":
     plt.savefig(save_file, dpi=300, bbox_inches='tight')
     print(f"🎉 2D 視覺化拼接完成！大區域比較圖已儲存至 {save_file}")
 
-    print("🚀 準備生成 3D 立體模型 (含煉金術後處理)...")
+    print("🚀 準備生成 3D 立體模型...")
     # 取得大裁切區域的 Ground Truth 和 預測機率圖
     gt_3d_crop = full_mask[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
     prob_3d_crop = full_prob_map[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
     
+    img_3d_crop = full_img[:, start_h:start_h+DISPLAY_CROP_SIZE, start_w:start_w+DISPLAY_CROP_SIZE]
+
     # 二值化取得空心蛋殼預測
     raw_pred_3d_crop = (prob_3d_crop > THREADHOLD).astype(np.uint8)
 
-    # ==========================================
-    # === 💡 呼叫蛋殼加工廠 ===
-    # ==========================================
     # 這裡的 min_size 可以視情況調整 (例如 500 或 1000)
-    clean_pred_3d_crop = clean_eggshells(raw_pred_3d_crop, shell_threshold=600)
+    clean_pred_3d_crop = clean_eggshells(raw_pred_3d_crop, shell_threshold=200)
     # ==========================================
     
     # 💡 順便幫你算一個實體 Dice 分數印出來看！
@@ -283,12 +356,12 @@ if __name__ == "__main__":
     union = np.sum(clean_pred_3d_crop) + np.sum(gt_3d_crop)
     if union > 0:
         actual_dice = (2.0 * intersection) / union
-        print(f"🏆 經過蛋殼灌漿後的真實 Volume Dice Score: {actual_dice:.4f}")
+        print(f"Dice Score: {actual_dice:.4f}")
     else:
-        print("⚠️ 此區域沒有預測結果與 GT。")
+        print("此區域沒有預測結果與 GT。")
 
     # 匯出 HTML (將藍色 GT 與 紅色灌滿的預測 畫在一起)
-    html_save_path = f"3d_mask_{PATIENT_ID.replace('.npy', '')}_filled.html"
-    generate_3d_html(gt_3d_crop, clean_pred_3d_crop, save_path=html_save_path)
+    html_save_path = f"3d_mask_{PATIENT_ID.replace('.npy', '')}.html"
+    generate_3d_html(gt_3d_crop, clean_pred_3d_crop, raw_img=img_3d_crop, save_path=html_save_path)
     
-    print("✅ 產線結束！趕快打開 HTML 看看紅色實心球有沒有完美包覆藍色腫瘤！")
+    print("產線結束！")

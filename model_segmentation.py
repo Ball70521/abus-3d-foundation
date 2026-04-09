@@ -93,12 +93,11 @@ class ABUS_Swin_UNETR(nn.Module):
     def forward(self, x):
         features = self.encoder(x, extract_features=True)
         
-        f0 = features[0].contiguous() * 0.0
-        f1 = features[1].contiguous() * 0.0
-        f2 = features[2].contiguous() * 0.0
-        f3 = features[3].contiguous() * 0.0
+        f0 = features[0].contiguous()
+        f1 = features[1].contiguous()
+        f2 = features[2].contiguous()
+        f3 = features[3].contiguous()
         
-        # 唯一保留的 VQ-VAE 精華
         f4 = features[4].contiguous() 
         f_stem_32 = self.stem_32(x).contiguous() * 0.0 
 
@@ -135,6 +134,7 @@ class ABUS_Swin_UNETR(nn.Module):
         out = torch.cat([out, f_stem_32], dim=1)
         out = self.dec_5(out)
         
+        # 恢復原始影像特徵
         raw_feat = self.proj_raw(x).contiguous() * 0.0 
         out = nn.functional.interpolate(out, size=raw_feat.shape[2:], mode='trilinear', align_corners=False)
         out = torch.cat([out, raw_feat], dim=1)

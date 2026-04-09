@@ -4,7 +4,7 @@ import numpy as np
 import subprocess
 
 # 你的資料夾路徑
-IMG_DIR = "../ABUSdata/datasets/finetune_public_fixed/train_images"
+IMG_DIR = "../ABUSdata/datasets/finetune_fix/train_images"
 K_FOLDS = 5
 
 if __name__ == "__main__":

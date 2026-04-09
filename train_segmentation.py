@@ -12,20 +12,46 @@ from dataset_seg_fixed import ABUS_MultiFile_Dataset
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_segmentation import ABUS_Swin_UNETR
 
-PRETRAINED_PATH = "weights/swin_vqvae_VQVAE_Texture_Dict_best.pth"
+PRETRAINED_PATH = "weights/swin_simmim_SimMIM_Pretrain_best.pth"
+
+class TverskyFocal_Loss(nn.Module):
+    # 💡 啟動「刺客模式」：
+    # alpha=0.8: 極度嚴厲懲罰 False Positives (亂畫的隕石/複製人)
+    # beta=0.2: 對於漏切 (False Negatives) 稍微寬容一點
+    def __init__(self, alpha=0.8, beta=0.2, gamma=2.0):
+        super().__init__()
+        self.alpha = alpha
+        self.beta = beta
+        self.gamma = gamma
+
+    def forward(self, logits, targets):
+        ce_loss = torch.nn.functional.cross_entropy(logits, targets, reduction='none')
+        pt = torch.exp(-ce_loss) 
+        focal_loss = ((1 - pt) ** self.gamma * ce_loss).mean()
+
+        probs = torch.softmax(logits, dim=1)[:, 1, ...] 
+        targets_fg = (targets > 0).float() 
+        
+        smooth = 1.0 
+        tp = (probs * targets_fg).sum(dim=[1, 2, 3]) 
+        fp = (probs * (1.0 - targets_fg)).sum(dim=[1, 2, 3]) 
+        fn = ((1.0 - probs) * targets_fg).sum(dim=[1, 2, 3]) 
+        
+        tversky_score = (tp + smooth) / (tp + self.alpha * fp + self.beta * fn + smooth)
+        tversky_loss = 1.0 - tversky_score.mean()
+        
+        return focal_loss, tversky_score.mean(), focal_loss + tversky_loss
+
 
 class DiceCE_Loss(nn.Module):
     def __init__(self):
         super().__init__()
-        # 最基礎的 CE，提供穩定的像素級梯度
         self.ce = nn.CrossEntropyLoss()
 
     def forward(self, logits, targets):
-        # 1. CE Loss
-        ce_loss = self.ce(logits, targets)
+        ce_loss = self.ce(logits, targets.squeeze(1).long())
         
-        # 2. 標準 Soft Dice Loss
-        probs = torch.softmax(logits, dim=1)[:, 1, ...] # 取出預測為腫瘤的機率
+        probs = torch.softmax(logits, dim=1)[:, 1, ...] 
         targets_fg = (targets > 0).float()
         
         smooth = 1e-5
@@ -35,11 +61,10 @@ class DiceCE_Loss(nn.Module):
         dice_score = (2.0 * intersection + smooth) / (union + smooth)
         dice_loss = 1.0 - dice_score.mean()
         
-        # 總和
         return ce_loss, dice_score.mean(), ce_loss + dice_loss
 
 if __name__ == "__main__":
-    print("🌟 啟動 Foundation Model 微調產線 (Swin-UNETR)...")
+    print("🌟 啟動 Foundation Model 微調產線 (Swin-UNETR + SimMIM 大腦)...")
     
     parser = argparse.ArgumentParser()
     parser.add_argument("--fold", type=int, default=1)
@@ -51,7 +76,8 @@ if __name__ == "__main__":
 
     wandb.init(
         project="ABUS_3D_Segmentation",
-        name=f"Finetune_VQVAE_Solid_Attn_Fold_{args.fold}",
+        # 💡 正名運動：改成 SimMIM
+        name=f"Finetune_SimMIM_Solid_Attn_Fold_{args.fold}",
         config={
             "learning_rate_encoder": 3e-5, 
             "learning_rate_decoder": 3e-4, 
@@ -62,7 +88,8 @@ if __name__ == "__main__":
             "pos_ratio": 0.4,
             "architecture": "3D_Swin_UNETR",
             "pretrained": PRETRAINED_PATH,
-            "save_tag": "vqvae_solid_attn"
+
+            "save_tag": "simmim_solid_attn"
         }
     )
     config = wandb.config
@@ -86,7 +113,8 @@ if __name__ == "__main__":
         segmenter = nn.DataParallel(segmenter)
     segmenter = segmenter.to(device)
 
-    criterion = DiceCE_Loss()
+    criterion = TverskyFocal_Loss(alpha=0.8, beta=0.2, gamma=2.0)
+    # criterion = DiceCE_Loss()
 
     encoder_params, decoder_params = [], []
     for name, param in segmenter.named_parameters():
@@ -127,7 +155,6 @@ if __name__ == "__main__":
                 _, _, loss_ds2 = criterion(ds2_logits, batch_masks)
                 _, _, loss_ds3 = criterion(ds3_logits, batch_masks)
                 
-                # 💡 套用動態權重！
                 loss = loss_main + (weight_ds2 * loss_ds2) + (weight_ds3 * loss_ds3)
             else:
                 logits = outputs

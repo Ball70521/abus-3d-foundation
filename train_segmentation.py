@@ -12,7 +12,7 @@ from dataset_seg_fixed import ABUS_MultiFile_Dataset
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_segmentation import ABUS_Swin_UNETR
 
-PRETRAINED_PATH = "weights/swin_simmim_SimMIM_Pretrain_best.pth"
+PRETRAINED_PATH = "weights/swin_simmim_DAE_SimMIM_Pretrain_best.pth"
 
 class TverskyFocal_Loss(nn.Module):
     # 💡 啟動「刺客模式」：
@@ -77,7 +77,7 @@ if __name__ == "__main__":
     wandb.init(
         project="ABUS_3D_Segmentation",
         # 💡 正名運動：改成 SimMIM
-        name=f"Finetune_SimMIM_Solid_Attn_Fold_{args.fold}",
+        name=f"Finetune_DAE_SimMIM_64_Fold_{args.fold}",
         config={
             "learning_rate_encoder": 3e-5, 
             "learning_rate_decoder": 3e-4, 
@@ -89,7 +89,7 @@ if __name__ == "__main__":
             "architecture": "3D_Swin_UNETR",
             "pretrained": PRETRAINED_PATH,
 
-            "save_tag": "simmim_solid_attn"
+            "save_tag": "DAE_SimMIM_64_Finetune"
         }
     )
     config = wandb.config
@@ -113,7 +113,7 @@ if __name__ == "__main__":
         segmenter = nn.DataParallel(segmenter)
     segmenter = segmenter.to(device)
 
-    criterion = TverskyFocal_Loss(alpha=0.8, beta=0.2, gamma=2.0)
+    criterion = TverskyFocal_Loss(alpha=0.5, beta=0.5, gamma=2.0)
     # criterion = DiceCE_Loss()
 
     encoder_params, decoder_params = [], []

@@ -25,7 +25,7 @@ MASK_DIR = "../ABUSdata/datasets/finetune_fix/train_masks"
 # 💡 挑選一個你想看的病人檔名 (例如 case_001.npy)
 PATIENT_ID = "case_001.npy" 
 # 💡 載入你練好的最佳模型 (用 fold5 考出來的那個)
-MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_simmim_solid_attn.pth")
+MODEL_WEIGHTS = os.path.join("weights", "abus_3d_swinunetr_best_fold1_DAE_SimMIM_64_Finetune.pth")
 
 PATCH_SIZE = (64, 64, 64)
 STRIDE = (32, 32, 32)

@@ -9,6 +9,8 @@ import numpy as np
 import wandb
 import glob
 import math
+import random
+from scipy.ndimage import gaussian_filter
 
 # 💡 引入我們剛寫好的純粹 SimMIM 架構
 from model_swin_simmim import ABUS_3D_Swin_SimMIM
@@ -25,6 +27,31 @@ class ABUS_Unlabeled_Dataset(Dataset):
 
     def __len__(self):
         return len(self.file_list)
+
+    def add_ultrasound_noise(self, img_array):
+        # 複製一份乾淨的作為基底，避免改到原始 numpy
+        noisy_img = img_array.copy().astype(np.float32)
+        
+        # 1. 模擬散斑雜訊 (Speckle Noise - Multiplicative)
+        # 超音波的散斑是乘性雜訊： I = I * (1 + noise)
+        if random.random() < 0.5: # 50% 機率加上散斑
+            # 產生符合超音波特性的 Gamma 或 Gaussian 分佈乘數
+            speckle_noise = np.random.normal(0, 0.15, noisy_img.shape) 
+            noisy_img = noisy_img * (1 + speckle_noise)
+
+        # 2. 模擬探頭接觸不良或衰減 (Gaussian Noise - Additive)
+        if random.random() < 0.3: # 30% 機率加上高斯背景雜訊
+            gauss_noise = np.random.normal(0, 10, noisy_img.shape) # 變異數 10
+            noisy_img = noisy_img + gauss_noise
+            
+        # 3. 模擬解析度下降 (Gaussian Blur)
+        if random.random() < 0.2: # 20% 機率讓影像變糊
+            sigma = random.uniform(0.5, 1.5)
+            noisy_img = gaussian_filter(noisy_img, sigma=sigma)
+            
+        # 限制數值範圍回到 0-255，並轉回原本型態
+        noisy_img = np.clip(noisy_img, 0, 255)
+        return noisy_img
 
     def __getitem__(self, idx):
         file_path = self.file_list[idx]
@@ -43,12 +70,19 @@ class ABUS_Unlabeled_Dataset(Dataset):
         start_h = np.random.randint(0, max(1, h - ch + 1))
         start_w = np.random.randint(0, max(1, w - cw + 1))
 
-        img_crop = img[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
+        clean_crop = img[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
+        
+        # 💡 DAE 核心：產生被弄髒的輸入圖
+        noisy_crop = self.add_ultrasound_noise(clean_crop)
         
         # 轉 Tensor 並正規化到 0-1
-        img_tensor = torch.from_numpy(img_crop.copy()).float().unsqueeze(0) / 255.0
+        # Target (乾淨圖)
+        clean_tensor = torch.from_numpy(clean_crop.copy()).float().unsqueeze(0) / 255.0
+        # Input (髒圖)
+        noisy_tensor = torch.from_numpy(noisy_crop.copy()).float().unsqueeze(0) / 255.0
 
-        return img_tensor
+        # 回傳兩個東西：模型要看的髒圖，和 Loss 函數要對答案的乾淨圖
+        return noisy_tensor, clean_tensor
 
 # ==========================================
 # 🚀 主訓練迴圈
@@ -59,7 +93,7 @@ if __name__ == "__main__":
     # 1. 參數設定與 WandB 初始化
     wandb.init(
         project="ABUS_Foundation_Model",
-        name="Swin_SimMIM_Pretrain",
+        name="Swin_DAE_SimMIM_Pretrain",
         config={
             "learning_rate": 2e-4,
             "weight_decay": 0.05,
@@ -70,7 +104,7 @@ if __name__ == "__main__":
             
             "warmup_epochs": 40,
             "mask_ratio": 0.60,        
-            "run_name": "SimMIM_Pretrain"
+            "run_name": "DAE_SimMIM_Pretrain"
         }
     )
     config = wandb.config
@@ -106,27 +140,27 @@ if __name__ == "__main__":
         
         optimizer.zero_grad()
         
-        for batch_idx, batch_imgs in enumerate(dataloader):
-            batch_imgs = batch_imgs.to(device)
+        for batch_idx, (batch_noisy, batch_clean) in enumerate(dataloader):
+            batch_noisy = batch_noisy.to(device)
+            batch_clean = batch_clean.to(device)
             
-            # 前向傳播，取得預測圖與 Patch 級別的 Mask 矩陣
-            pred_imgs, mask_bool = model(batch_imgs, mask_ratio=config.mask_ratio)
+            # 模型輸入的是「髒圖」(內部會再把它挖洞)
+            pred_imgs, mask_bool = model(batch_noisy, mask_ratio=config.mask_ratio)
             
-            # ==========================================
-            # 💡 SimMIM 核心 Loss：只算被遮住的地方！
-            # ==========================================
-            # mask_bool 形狀是 [B, 1, 16, 16, 16] (1 代表沒遮, 0 代表被遮)
-            # 將它放大到原圖大小 [B, 1, 64, 64, 64]
             mask_upsampled = F.interpolate(mask_bool.float(), size=config.crop_size, mode='nearest')
-            
-            # 反轉 Mask：我們只要被遮住的地方 (1 代表被遮, 0 代表沒遮)
             masked_regions = 1.0 - mask_upsampled
             
-            # 計算全圖的 L1 誤差 (L1 能讓超音波的細節更銳利，比 MSE 適合)
-            pixel_loss = F.l1_loss(pred_imgs, batch_imgs, reduction='none')
+            # 💡 最關鍵的一行：雖然輸入是髒圖，但 Loss 計算必須逼它還原成「乾淨圖」！
+            # 同時算被挖洞的地方(MIM) 和 沒被挖洞但被加雜訊的地方(DAE) 嗎？
+            # 策略：我們讓整張圖都算 Loss！因為整張圖都需要降噪，而被挖洞的地方更需要重建。
             
-            # 乘上遮罩，只保留被遮住區域的誤差，並計算平均值
-            loss = (pixel_loss * masked_regions).sum() / (masked_regions.sum() + 1e-8)
+            pixel_loss = F.l1_loss(pred_imgs, batch_clean, reduction='none') # 對答案是 batch_clean
+            
+            # 我們給挖洞區域(MIM) 較高的權重，沒挖洞區域(純降噪) 給較低的權重
+            loss_mim = (pixel_loss * masked_regions).sum() / (masked_regions.sum() + 1e-8)
+            loss_dae = (pixel_loss * mask_upsampled).sum() / (mask_upsampled.sum() + 1e-8)
+            
+            loss = loss_mim + 0.5 * loss_dae # DAE 的權重設為 0.5，主體還是 MIM
             # ==========================================
             
             (loss / config.accumulation_steps).backward()

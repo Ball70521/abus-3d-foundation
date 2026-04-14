@@ -9,15 +9,56 @@ import argparse
 import json
 
 from dataset_seg_fixed import ABUS_MultiFile_Dataset 
+# 💡 引入模型庫
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_segmentation import ABUS_Swin_UNETR
 
-PRETRAINED_PATH = "weights/swin_simmim_DAE_SimMIM_Pretrain_best.pth"
+# ==========================================
+# 🏭 分割兵工廠 (Segmentation Factory)
+# ==========================================
+def build_segmentation_model(model_name, img_size, pretrained_path=None, device="cuda"):
+    """
+    統一配發分割模型，並自動處理各種預訓練權重 (SimMIM, MAE 等) 的載入。
+    """
+    print(f"🏭 分割兵工廠啟動，正在組裝: {model_name}...")
+    
+    if model_name == "Swin_UNETR":
+        encoder = ABUS_3D_SwinEncoder(img_size=img_size)
+        model = ABUS_Swin_UNETR(encoder=encoder)
+        
+        # 💡 [萬用權重對接器]：通吃 SimMIM / MAE 的預訓練權重
+        if pretrained_path and os.path.exists(pretrained_path):
+            print(f"🧠 [Swin] 載入預訓練上帝之腦: {pretrained_path}")
+            checkpoint = torch.load(pretrained_path, map_location='cpu')
+            
+            encoder_weights = {}
+            for k, v in checkpoint.items():
+                if k.startswith('encoder.'): 
+                    encoder_weights[k] = v
+                # 如果是預訓練的 Encoder 權重但沒前綴，我們幫它加上 'encoder.'
+                elif not k.startswith('decoder') and not k.startswith('out') and not k.startswith('head'):
+                    encoder_weights[f'encoder.{k}'] = v
+                    
+            missing, unexpected = model.load_state_dict(encoder_weights, strict=False)
+            print(f"✅ [Swin] Encoder 權重載入完成！(遺漏層數通常是 Decoder，屬正常現象)")
+        else:
+            print(f"⚠️ 找不到預訓練權重 {pretrained_path}，將從零開始 (Random Initialization)！")
+            
+    elif model_name == "ViT_UNETR":
+        # 預留給未來純 ViT 的分割架構
+        raise NotImplementedError("純 ViT 分割模型尚未實作！")
+        
+    else:
+        raise ValueError(f"❌ 找不到指定的分割模型: {model_name}")
+        
+    return model.to(device)
 
+
+# ==========================================
+# 🎯 Loss 函數區塊 (保持你原本的優秀設計)
+# ==========================================
 class TverskyFocal_Loss(nn.Module):
-    # 💡 啟動「刺客模式」：
-    # alpha=0.8: 極度嚴厲懲罰 False Positives (亂畫的隕石/複製人)
-    # beta=0.2: 對於漏切 (False Negatives) 稍微寬容一點
+    # 💡 啟動「刺客模式」
     def __init__(self, alpha=0.8, beta=0.2, gamma=2.0):
         super().__init__()
         self.alpha = alpha
@@ -42,7 +83,6 @@ class TverskyFocal_Loss(nn.Module):
         
         return focal_loss, tversky_score.mean(), focal_loss + tversky_loss
 
-
 class DiceCE_Loss(nn.Module):
     def __init__(self):
         super().__init__()
@@ -50,7 +90,6 @@ class DiceCE_Loss(nn.Module):
 
     def forward(self, logits, targets):
         ce_loss = self.ce(logits, targets.squeeze(1).long())
-        
         probs = torch.softmax(logits, dim=1)[:, 1, ...] 
         targets_fg = (targets > 0).float()
         
@@ -60,11 +99,13 @@ class DiceCE_Loss(nn.Module):
         
         dice_score = (2.0 * intersection + smooth) / (union + smooth)
         dice_loss = 1.0 - dice_score.mean()
-        
         return ce_loss, dice_score.mean(), ce_loss + dice_loss
 
+# ==========================================
+# 🚀 主微調產線
+# ==========================================
 if __name__ == "__main__":
-    print("🌟 啟動 Foundation Model 微調產線 (Swin-UNETR + SimMIM 大腦)...")
+    print("🌟 啟動 ABUS Foundation Model: 統一微調產線...")
     
     parser = argparse.ArgumentParser()
     parser.add_argument("--fold", type=int, default=1)
@@ -74,11 +115,14 @@ if __name__ == "__main__":
         plans = json.load(f)
     current_plan = next(p for p in plans if p["fold"] == args.fold)
 
+    # 💡 核心設定檔 (隨時切換實驗)
     wandb.init(
         project="ABUS_3D_Segmentation",
-        # 💡 正名運動：改成 SimMIM
-        name=f"Finetune_DAE_SimMIM_64_Fold_{args.fold}",
+        name=f"Finetune_SwinMAE_Fold_{args.fold}", 
         config={
+            "model_name": "Swin_UNETR",  # 🎯 指定模型架構
+            "pretrained": "weights/pretrain_Swin_MAE_Pretrain_128_best.pth", # 🎯 指定預訓練權重來源
+            
             "learning_rate_encoder": 3e-5, 
             "learning_rate_decoder": 3e-4, 
             "epochs": 300,
@@ -86,10 +130,7 @@ if __name__ == "__main__":
             "accumulation_steps": 4, 
             "crop_size": (64, 64, 64), 
             "pos_ratio": 0.4,
-            "architecture": "3D_Swin_UNETR",
-            "pretrained": PRETRAINED_PATH,
-
-            "save_tag": "DAE_SimMIM_64_Finetune"
+            "save_tag": "SwinMAE_64_Finetune"
         }
     )
     config = wandb.config
@@ -101,21 +142,21 @@ if __name__ == "__main__":
     dataset = ABUS_MultiFile_Dataset(img_dir=IMG_DIR, mask_dir=MASK_DIR, file_list=current_plan["train"], crop_size=config.crop_size, pos_ratio=config.pos_ratio)
     dataloader = DataLoader(dataset, batch_size=config.batch_size, shuffle=True, num_workers=8, pin_memory=True)
 
-    encoder = ABUS_3D_SwinEncoder(img_size=config.crop_size)
-    segmenter = ABUS_Swin_UNETR(encoder=encoder)
-
-    if os.path.exists(PRETRAINED_PATH):
-        segmenter.load_from_mae(PRETRAINED_PATH, device)
-    else:
-        print(f"⚠️ 找不到預訓練權重 {PRETRAINED_PATH}，將使用隨機初始化！")
+    # 💡 透過兵工廠動態呼叫分割模型並載入預訓練大腦！
+    segmenter = build_segmentation_model(
+        model_name=config.model_name, 
+        img_size=config.crop_size, 
+        pretrained_path=config.pretrained, 
+        device=device
+    )
 
     if torch.cuda.device_count() > 1:
         segmenter = nn.DataParallel(segmenter)
-    segmenter = segmenter.to(device)
 
     criterion = TverskyFocal_Loss(alpha=0.5, beta=0.5, gamma=2.0)
     # criterion = DiceCE_Loss()
 
+    # 💡 差異化學習率 (Encoder 鎖定微調，Decoder 快速學習)
     encoder_params, decoder_params = [], []
     for name, param in segmenter.named_parameters():
         if 'encoder' in name:
@@ -190,7 +231,7 @@ if __name__ == "__main__":
         os.makedirs("weights", exist_ok=True)
         if avg_epoch_dice > best_dice_score:
             best_dice_score = avg_epoch_dice
-            save_path = os.path.join("weights", f"abus_3d_swinunetr_best_fold{args.fold}_{config.save_tag}.pth") 
+            save_path = os.path.join("weights", f"abus_3d_{config.model_name.lower()}_best_fold{args.fold}_{config.save_tag}.pth") 
             torch.save(segmenter.module.state_dict() if isinstance(segmenter, nn.DataParallel) else segmenter.state_dict(), save_path)
             print(f"🎉 發現更高重疊率，已更新最佳權重至 {save_path}")
 

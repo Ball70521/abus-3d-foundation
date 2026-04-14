@@ -10,6 +10,7 @@
 *.html
 
 # 3. 忽略特定的資料夾
+output/
 weights/
 wandb/
 archive/

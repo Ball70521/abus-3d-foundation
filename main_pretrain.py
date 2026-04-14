@@ -12,44 +12,73 @@ import math
 import random
 from scipy.ndimage import gaussian_filter
 
-# 💡 引入我們剛寫好的純粹 SimMIM 架構
+# 💡 [預先載入你的模型庫]
 from model_swin_simmim import ABUS_3D_Swin_SimMIM
+from model_swin_mae import ABUS_3D_SwinMAE
+from model_mae import ABUS_3D_ViT_MAE
+# from stunet_pretrain import ABUS_STUNet_DAE  # 未來可以加入這個
 
 # ==========================================
-# 📦 原汁原味的無標註資料集 (不需要任何加工)
+# 🏭 預訓練模型兵工廠 (Factory Pattern)
+# ==========================================
+def build_pretrain_model(model_name, img_size, device):
+    """
+    統一配發預訓練模型。
+    未來新增任何預訓練架構，只需在這裡增加 elif 即可，完全不影響主程式。
+    """
+    print(f"🏭 預訓練兵工廠啟動，正在組裝: {model_name}...")
+    
+    if model_name == "Swin_SimMIM":
+        # Swin Transformer 搭配 SimMIM
+        model = ABUS_3D_Swin_SimMIM(img_size=img_size)
+    
+    elif model_name == "Swin_MAE":
+        # Swin 搭配 MAE (包含學長特調邊緣萃取)
+        model = ABUS_3D_SwinMAE(img_size=img_size)
+    elif model_name == "ViT_MAE":      # 👈 新增這段
+        # 純 Vision Transformer 架構的 MAE
+        # 這裡會預設帶入 (128,128,128)
+        model = ABUS_3D_ViT_MAE(img_size=img_size, patch_size=(8, 8, 8))
+    elif model_name == "STUNet_DAE":
+        # 假設未來的純 CNN 預訓練 (只有 DAE 降噪，沒有遮蔽)
+        # model = ABUS_STUNet_DAE(in_channels=1, ...)
+        raise NotImplementedError("STU-Net 預訓練尚未實作")
+        
+    else:
+        raise ValueError(f"❌ 找不到指定的預訓練模型: {model_name}")
+        
+    return model.to(device)
+
+
+# ==========================================
+# 📦 預訓練無標註資料集 (DAE 髒圖生成器)
 # ==========================================
 class ABUS_Unlabeled_Dataset(Dataset):
-    def __init__(self, img_dir, crop_size=(64, 64, 64)):
+    def __init__(self, img_dir, crop_size=(128, 128, 128), use_dae=False):
         self.img_dir = img_dir
         self.crop_size = crop_size
         self.file_list = sorted(glob.glob(os.path.join(img_dir, '*.npy')))
-        print(f"📦 SimMIM 預訓練資料集載入完成，共 {len(self.file_list)} 個案例。")
+        self.use_dae = use_dae
+        print(f"📦 預訓練資料集載入完成，共 {len(self.file_list)} 個案例。")
 
     def __len__(self):
         return len(self.file_list)
 
     def add_ultrasound_noise(self, img_array):
-        # 複製一份乾淨的作為基底，避免改到原始 numpy
         noisy_img = img_array.copy().astype(np.float32)
         
-        # 1. 模擬散斑雜訊 (Speckle Noise - Multiplicative)
-        # 超音波的散斑是乘性雜訊： I = I * (1 + noise)
-        if random.random() < 0.5: # 50% 機率加上散斑
-            # 產生符合超音波特性的 Gamma 或 Gaussian 分佈乘數
+        if random.random() < 0.5: 
             speckle_noise = np.random.normal(0, 0.15, noisy_img.shape) 
             noisy_img = noisy_img * (1 + speckle_noise)
 
-        # 2. 模擬探頭接觸不良或衰減 (Gaussian Noise - Additive)
-        if random.random() < 0.3: # 30% 機率加上高斯背景雜訊
-            gauss_noise = np.random.normal(0, 10, noisy_img.shape) # 變異數 10
+        if random.random() < 0.3: 
+            gauss_noise = np.random.normal(0, 10, noisy_img.shape) 
             noisy_img = noisy_img + gauss_noise
             
-        # 3. 模擬解析度下降 (Gaussian Blur)
-        if random.random() < 0.2: # 20% 機率讓影像變糊
+        if random.random() < 0.2: 
             sigma = random.uniform(0.5, 1.5)
             noisy_img = gaussian_filter(noisy_img, sigma=sigma)
             
-        # 限制數值範圍回到 0-255，並轉回原本型態
         noisy_img = np.clip(noisy_img, 0, 255)
         return noisy_img
 
@@ -71,40 +100,38 @@ class ABUS_Unlabeled_Dataset(Dataset):
         start_w = np.random.randint(0, max(1, w - cw + 1))
 
         clean_crop = img[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
+        if self.use_dae:
+            noisy_crop = self.add_ultrasound_noise(clean_crop)
+        else:
+            noisy_crop = clean_crop
         
-        # 💡 DAE 核心：產生被弄髒的輸入圖
-        noisy_crop = self.add_ultrasound_noise(clean_crop)
-        
-        # 轉 Tensor 並正規化到 0-1
-        # Target (乾淨圖)
         clean_tensor = torch.from_numpy(clean_crop.copy()).float().unsqueeze(0) / 255.0
-        # Input (髒圖)
         noisy_tensor = torch.from_numpy(noisy_crop.copy()).float().unsqueeze(0) / 255.0
 
-        # 回傳兩個東西：模型要看的髒圖，和 Loss 函數要對答案的乾淨圖
         return noisy_tensor, clean_tensor
 
+
 # ==========================================
-# 🚀 主訓練迴圈
+# 🚀 主預訓練產線
 # ==========================================
 if __name__ == "__main__":
-    print("🌟 啟動 2026 主流 Foundation Model: Swin-SimMIM 預訓練產線...")
+    print("🌟 啟動 ABUS Foundation Model: 統一預訓練產線...")
 
-    # 1. 參數設定與 WandB 初始化
     wandb.init(
         project="ABUS_Foundation_Model",
-        name="Swin_DAE_SimMIM_Pretrain",
+        name="Pretrain_Swin_SimMIM_128", 
         config={
+            "model_name": "Swin_SimMIM",  # 🎯 [核心切換開關] 未來想換模型只要改這裡
             "learning_rate": 2e-4,
             "weight_decay": 0.05,
             "epochs": 400,
             "crop_size": (64, 64, 64),
-            "batch_size": 8,
-            "accumulation_steps": 2,
-            
+            "batch_size": 4,
+            "accumulation_steps": 4,
             "warmup_epochs": 40,
-            "mask_ratio": 0.60,        
-            "run_name": "DAE_SimMIM_Pretrain"
+            "mask_ratio": 0.60,
+            "dae_weight": 0.5,
+            "run_name": "Swin_SimMIM_Pretrain_128"
         }
     )
     config = wandb.config
@@ -112,15 +139,16 @@ if __name__ == "__main__":
     
     IMG_DIR = "../ABUSdata/datasets/pretrain_fix"
     
-    dataset = ABUS_Unlabeled_Dataset(img_dir=IMG_DIR, crop_size=config.crop_size)
+    # 1. 準備共用資料集
+    dataset = ABUS_Unlabeled_Dataset(img_dir=IMG_DIR, crop_size=config.crop_size, use_dae=(config.dae_weight > 0))
     dataloader = DataLoader(dataset, batch_size=config.batch_size, shuffle=True, num_workers=8, pin_memory=True, drop_last=True)
 
-    model = ABUS_3D_Swin_SimMIM(img_size=config.crop_size)
+    # 2. 透過兵工廠動態呼叫模型
+    model = build_pretrain_model(model_name=config.model_name, img_size=config.crop_size, device=device)
     
     if torch.cuda.device_count() > 1:
         print(f"🔥 偵測到 {torch.cuda.device_count()} 張 GPU，啟動 DataParallel 並行運算！")
         model = nn.DataParallel(model)
-    model = model.to(device)
 
     optimizer = optim.AdamW(model.parameters(), lr=config.learning_rate, betas=(0.9, 0.999), weight_decay=config.weight_decay)
     
@@ -134,34 +162,41 @@ if __name__ == "__main__":
     best_loss = float('inf')
     
     for epoch in range(config.epochs):
-        print(f"\n🚀 ====== SimMIM 預訓練 第 {epoch+1}/{config.epochs} 回合 ======")
+        print(f"\n🚀 ====== [{config.model_name}] 預訓練 第 {epoch+1}/{config.epochs} 回合 ======")
         model.train()
         epoch_loss_sum = 0.0
-        
         optimizer.zero_grad()
         
         for batch_idx, (batch_noisy, batch_clean) in enumerate(dataloader):
             batch_noisy = batch_noisy.to(device)
             batch_clean = batch_clean.to(device)
             
-            # 模型輸入的是「髒圖」(內部會再把它挖洞)
-            pred_imgs, mask_bool = model(batch_noisy, mask_ratio=config.mask_ratio)
-            
-            mask_upsampled = F.interpolate(mask_bool.float(), size=config.crop_size, mode='nearest')
-            masked_regions = 1.0 - mask_upsampled
-            
-            # 💡 最關鍵的一行：雖然輸入是髒圖，但 Loss 計算必須逼它還原成「乾淨圖」！
-            # 同時算被挖洞的地方(MIM) 和 沒被挖洞但被加雜訊的地方(DAE) 嗎？
-            # 策略：我們讓整張圖都算 Loss！因為整張圖都需要降噪，而被挖洞的地方更需要重建。
-            
-            pixel_loss = F.l1_loss(pred_imgs, batch_clean, reduction='none') # 對答案是 batch_clean
-            
-            # 我們給挖洞區域(MIM) 較高的權重，沒挖洞區域(純降噪) 給較低的權重
-            loss_mim = (pixel_loss * masked_regions).sum() / (masked_regions.sum() + 1e-8)
-            loss_dae = (pixel_loss * mask_upsampled).sum() / (mask_upsampled.sum() + 1e-8)
-            
-            loss = loss_mim + 0.5 * loss_dae # DAE 的權重設為 0.5，主體還是 MIM
-            # ==========================================
+            # --- 💡 處理不同模型的輸出差異 ---
+            if config.model_name == "Swin_SimMIM":
+                # SimMIM 架構會負責挖洞，並回傳預測圖與挖洞遮罩
+                pred_imgs, mask_bool = model(batch_noisy, mask_ratio=config.mask_ratio)
+                
+                # 計算 Loss
+                mask_upsampled = F.interpolate(mask_bool.float(), size=config.crop_size, mode='nearest')
+                masked_regions = 1.0 - mask_upsampled
+                pixel_loss = F.l1_loss(pred_imgs, batch_clean, reduction='none')
+                
+                loss_mim = (pixel_loss * masked_regions).sum() / (masked_regions.sum() + 1e-8)
+                loss_dae = (pixel_loss * mask_upsampled).sum() / (mask_upsampled.sum() + 1e-8)
+                loss = loss_mim + config.dae_weight * loss_dae
+            elif config.model_name == "Swin_MAE": # 👈 增加這段：MAE 專屬前向傳播
+                loss, pred_imgs, mask_bool = model(batch_noisy, mask_ratio=config.mask_ratio)
+                loss = loss.mean()
+            elif config.model_name == "ViT_MAE": 
+                # 把 batch_noisy 給模型看，但要求它還原出 batch_clean (MA-DAE 任務)
+                loss, pred_imgs, mask_bool = model(imgs=batch_noisy, target_imgs=batch_clean, mask_ratio=config.mask_ratio)
+                loss = loss.mean()
+            elif config.model_name == "STUNet_DAE":
+                # 未來如果換成 CNN，就只有單純的 DAE 降噪，沒有 MIM
+                # pred_imgs = model(batch_noisy)
+                # loss = F.l1_loss(pred_imgs, batch_clean)
+                pass
+            # ---------------------------------
             
             (loss / config.accumulation_steps).backward()
             
@@ -170,16 +205,18 @@ if __name__ == "__main__":
                 optimizer.step()
                 optimizer.zero_grad()
                 
-            epoch_loss_sum += loss.item() * config.accumulation_steps
+            # 💡 [Bug 修復]：拿掉乘以 accumulation_steps，還原真實 Loss
+            epoch_loss_sum += loss.item()
             
+            # 💡 [Bug 修復]：同上，修正 WandB 紀錄
             wandb.log({
                 "epoch": epoch + 1,
-                "simmim_loss": loss.item() * config.accumulation_steps,
+                "pretrain_loss": loss.item(),
                 "learning_rate": optimizer.param_groups[0]['lr']
             })
             
             if (batch_idx + 1) % 10 == 0:
-                print(f"   🎯 Batch [{batch_idx+1}/{len(dataloader)}] | Masked L1 Loss: {loss.item() * config.accumulation_steps:.4f}")
+                print(f"   🎯 Batch [{batch_idx+1}/{len(dataloader)}] | {config.model_name} Loss: {loss.item():.4f}")
 
         avg_loss = epoch_loss_sum / len(dataloader)
         scheduler.step()
@@ -187,16 +224,16 @@ if __name__ == "__main__":
         print(f"📊 第 {epoch+1} 回合結束 | 平均 Loss: {avg_loss:.4f} | LR: {optimizer.param_groups[0]['lr']:.6f}")
         
         os.makedirs("weights", exist_ok=True)
-        save_latest = f"swin_simmim_{config.run_name}_latest.pth"
+        save_latest = f"pretrain_{config.run_name}_latest.pth"
         latest_path = os.path.join("weights", save_latest)
         torch.save(model.module.state_dict() if isinstance(model, nn.DataParallel) else model.state_dict(), latest_path)
         
         if avg_loss < best_loss:
             best_loss = avg_loss
-            save_best = f"swin_simmim_{config.run_name}_best.pth"
+            save_best = f"pretrain_{config.run_name}_best.pth"
             best_path = os.path.join("weights", save_best)
             torch.save(model.module.state_dict() if isinstance(model, nn.DataParallel) else model.state_dict(), best_path)
             print(f"🎉 發現更低的 Loss，已更新最佳權重至 {best_path}")
 
-    print("\n🏆 Swin-SimMIM 預訓練產線全數執行完畢！")
+    print("\n🏆 主預訓練產線全數執行完畢！")
     wandb.finish()

@@ -1,0 +1,33 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_Swin_SimMIM_DAE"
+tags: ["Baseline", "Finetune", "Swin", "SimMIM", "DAE"]
+save_tag: "Swin_SimMIM_DAE_64_Finetune"
+
+# ==========================================
+# 模型架構與預訓練權重
+# ==========================================
+model_name: "Swin_UNETR"
+pretrained_path: "weights/pretrain_Baseline_Swin_SimMIM_best.pth" # 💡 指向有 DAE 的大腦
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4
+accumulation_steps: 4
+learning_rate_encoder: 1.0e-4
+learning_rate_decoder: 3.0e-4 
+weight_decay: 1.0e-4
+
+# ==========================================
+# 資料路徑
+# ==========================================
+k_fold_plan: "kfold_plan.json"
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"

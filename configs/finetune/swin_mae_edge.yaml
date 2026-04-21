@@ -1,0 +1,22 @@
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_Swin_MAE_Edge"
+tags: ["Baseline", "Finetune", "Swin", "MAE", "Edge"]
+save_tag: "Swin_MAE_Edge_64_Finetune"
+
+model_name: "Swin_UNETR"
+pretrained_path: "weights/pretrain_Swin_MAE_Edge_best.pth"
+
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4
+accumulation_steps: 4
+learning_rate_encoder: 1.0e-4
+learning_rate_decoder: 3.0e-4 
+weight_decay: 1.0e-4
+
+k_fold_plan: "kfold_plan.json"
+
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"

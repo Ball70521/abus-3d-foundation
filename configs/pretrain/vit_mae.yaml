@@ -1,0 +1,33 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_ViT_MAE"
+tags: ["Baseline", "Pretrain", "ViT", "MAE"]
+
+# ==========================================
+# 模型架構與任務設定
+# ==========================================
+model_name: "ViT_MAE"
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]  # 💡 依照要求，保持 4x4x4 進行高精細度重建
+
+mask_ratio: 0.75       # MAE 標準遮蔽 75%
+dae_weight: 0.0
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+epochs: 400
+warmup_epochs: 40
+batch_size: 4          # 💡 如果 OOM，請改成 2，並把下面的 accumulation 改成 8
+accumulation_steps: 4  
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑與存檔設定
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_ViT_MAE_best.pth" # 💡 對齊微調產線

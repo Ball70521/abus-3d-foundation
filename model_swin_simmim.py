@@ -98,9 +98,9 @@ class SimMIM_Lightweight_Decoder(nn.Module):
 # 🚀 頂層架構：ABUS Swin-SimMIM
 # ==========================================
 class ABUS_3D_Swin_SimMIM(nn.Module):
-    def __init__(self, img_size=(64, 64, 64)): 
+    def __init__(self, img_size=(64, 64, 64), patch_size=(4, 4, 4)): 
         super().__init__()
-        self.encoder = ABUS_Swin_SimMIM_Encoder(img_size=img_size)
+        self.encoder = ABUS_Swin_SimMIM_Encoder(img_size=img_size, patch_size=patch_size)
         self.decoder = SimMIM_Lightweight_Decoder(img_size=img_size, embed_dim=768, out_chans=1)
         
     def forward(self, imgs, mask_ratio=0.60):

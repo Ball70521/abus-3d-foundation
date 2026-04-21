@@ -1,0 +1,36 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Swin_SimMIM_DAE"
+tags: ["Baseline", "Pretrain", "Swin", "SimMIM", "DAE"]
+
+# ==========================================
+# 模型架構與任務設定
+# ==========================================
+model_name: "Swin_SimMIM"
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+
+# 💡 預訓練核心任務參數
+mask_ratio: 0.60       # 遮蔽 60% 的區域讓模型重建 (MIM)
+dae_weight: 1.0        # 💡 大於 0 即自動啟動去噪任務 (DAE)，1.0 表示 MIM 與 DAE 權重 1:1
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+epochs: 400            # 預訓練通常需要較長的 Epoch 讓特徵收斂
+warmup_epochs: 40      # 前 40 個 Epoch 讓學習率緩步爬升，避免初期梯度爆炸
+batch_size: 4
+accumulation_steps: 4  # 實質 Batch Size = 4 x 4 = 16
+
+learning_rate: 2.0e-4  # 預訓練的全局學習率
+weight_decay: 0.05     # 較大的 Weight Decay 幫助特徵泛化
+
+# ==========================================
+# 資料路徑與存檔設定
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+
+# 💡 確保存檔檔名與 finetune 產線的 pretrained_path 完美咬合！
+save_path: "weights/pretrain_Baseline_Swin_SimMIM_best.pth"

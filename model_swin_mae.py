@@ -185,12 +185,12 @@ class ABUS_MAE_Decoder(nn.Module):
 # 🚀 頂層架構 (ABUS_3D_SwinMAE)
 # ==========================================
 class ABUS_3D_SwinMAE(nn.Module):
-    def __init__(self, img_size=(64, 64, 64)): 
+    def __init__(self, img_size=(64, 64, 64), patch_size=(4, 4, 4), use_edge_target=True): 
         super().__init__()
-        self.encoder = ABUS_SwinMAE_Encoder(img_size=img_size)
+        self.encoder = ABUS_SwinMAE_Encoder(img_size=img_size, patch_size=patch_size)
         self.decoder = ABUS_MAE_Decoder(img_size=img_size, embed_dim=768, out_chans=1)
+        self.use_edge_target = use_edge_target
         
-        # 💡 註冊學長特調流水線：模糊 -> 對比 -> 邊緣萃取
         self.blur_filter = GaussianBlur3D(channels=1, kernel_size=5, sigma=1.0)
         self.contrast_enhancer = ContrastEnhancer3D(contrast_factor=2.5)
         self.edge_extractor = EdgeExtractor3D()
@@ -198,19 +198,15 @@ class ABUS_3D_SwinMAE(nn.Module):
     def forward_loss(self, imgs, pred, mask_bool):
         mask_upscaled = F.interpolate(mask_bool.float(), size=imgs.shape[2:], mode='nearest')
         
-        # ==========================================
-        # 💡 終極 Target 加工廠
-        # ==========================================
-        with torch.no_grad():
-            # 1. 先抹平超音波散斑雜訊 (避免 Edge Map 爆掉)
-            smoothed = self.blur_filter(imgs)
-            # 2. 增加對比度，把模糊掉的真實組織交界面「逼」出來
-            enhanced = self.contrast_enhancer(smoothed)
-            # 3. 在乾淨且對比強烈的影像上，萃取完美的幾何空心邊緣！
-            target_edge = self.edge_extractor(enhanced)
+        if self.use_edge_target:
+            with torch.no_grad():
+                smoothed = self.blur_filter(imgs)
+                enhanced = self.contrast_enhancer(smoothed)
+                target = self.edge_extractor(enhanced) # 學長特調目標
+        else:
+            target = imgs # 原汁原味的 MAE 目標 (直接還原原圖)
             
-        # 依然使用 L1 Loss 來保證重建線條的銳利度
-        loss = F.l1_loss(pred, target_edge, reduction='none')
+        loss = F.l1_loss(pred, target, reduction='none')
         
         target_mask = 1.0 - mask_upscaled
         loss = loss * target_mask

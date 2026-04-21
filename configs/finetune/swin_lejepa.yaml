@@ -1,0 +1,38 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_Swin_LeJEPA"
+tags: ["LeJEPA", "Finetune", "Swin", "SIGReg", "Feature_Prediction"]
+save_tag: "Swin_LeJEPA_64_Finetune"
+
+# ==========================================
+# 模型架構與預訓練權重
+# ==========================================
+model_name: "Swin_UNETR"
+# 💡 完美對齊我們剛剛熱騰騰出爐的次世代大腦！
+pretrained_path: "weights/pretrain_Swin_LeJEPA_best.pth" 
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4
+accumulation_steps: 4
+
+# 💡 分層學習率 (Layer-wise Learning Rate)
+# 讓剛裝上去的全新 Decoder 學習快一點 (3e-4)
+# 讓已經具備強大特徵萃取能力的 LeJEPA Encoder 更新慢一點 (1e-4)
+learning_rate_encoder: 1.0e-4
+learning_rate_decoder: 3.0e-4 
+weight_decay: 1.0e-4
+
+# ==========================================
+# 資料路徑
+# ==========================================
+k_fold_plan: "kfold_plan.json"
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"

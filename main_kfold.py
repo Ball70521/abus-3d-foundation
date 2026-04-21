@@ -2,12 +2,22 @@ import os
 import json
 import numpy as np
 import subprocess
+import argparse # 💡 新增：用來接收終端機指令
 
 # 你的資料夾路徑
 IMG_DIR = "../ABUSdata/datasets/finetune_fix/train_images"
 K_FOLDS = 5
 
 if __name__ == "__main__":
+    # ==========================================
+    # 💡 [新增] 讓總指揮官接收 YAML 設定檔
+    # ==========================================
+    parser = argparse.ArgumentParser(description="ABUS 3D K-Fold 自動化產線")
+    parser.add_argument("--config", type=str, required=True, help="YAML 設定檔路徑 (例如: configs/finetune/swin_mae_edge.yaml)")
+    args = parser.parse_args()
+
+    print(f"🌟 啟動 K-Fold 總指揮官 | 當前掛載設定檔: {args.config}")
+    
     print("🔍 正在掃描資料集並建立 K-Fold 分配名單...")
     # 抓取所有圖檔名 (過濾掉隱藏檔)
     all_files = sorted([f for f in os.listdir(IMG_DIR) if not f.startswith('.')])
@@ -44,13 +54,13 @@ if __name__ == "__main__":
         print(f"🚀 ====== 啟動 Fold {fold_num}/{K_FOLDS} (Train: {len(plan['train'])}, Val: {len(plan['val'])}, Test: {len(plan['test'])}) ======")
         print(f"🚀 ===================================================")
 
-        # 1. 呼叫訓練程式 (帶入參數 --fold)
+        # 1. 呼叫訓練程式 (💡 新增傳遞 --config 參數)
         print(f"\n⏳ [Fold {fold_num}] 正在進行模型訓練...")
-        subprocess.run(["python", "train_segmentation.py", "--fold", str(fold_num)], check=True)
+        subprocess.run(["python", "train_segmentation.py", "--fold", str(fold_num), "--config", args.config], check=True)
 
-        # 2. 呼叫測試程式 (帶入參數 --fold)
+        # 2. 呼叫測試程式 (💡 新增傳遞 --config 參數)
         print(f"\n⏳ [Fold {fold_num}] 訓練完成，正在進行 Test Set 期末考...")
-        result = subprocess.check_output(["python", "evaluate_model.py", "--fold", str(fold_num)], text=True)
+        result = subprocess.check_output(["python", "evaluate_model.py", "--fold", str(fold_num), "--config", args.config], text=True)
         
         # 直接把測試程式的輸出印在畫面上
         print(result)

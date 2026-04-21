@@ -1,0 +1,34 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Swin_SimMIM_Pure"
+tags: ["Baseline", "Pretrain", "Swin", "SimMIM", "Pure"]
+
+# ==========================================
+# 模型架構與任務設定
+# ==========================================
+model_name: "Swin_SimMIM"
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+
+# 💡 預訓練核心任務參數
+mask_ratio: 0.60       # 遮蔽 60%
+dae_weight: 0.0        # 💡 權重為 0，純粹執行 MIM 像素重建，不加雜訊
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+epochs: 400
+warmup_epochs: 40
+batch_size: 4
+accumulation_steps: 4
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑與存檔設定
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_Baseline_Swin_SimMIM_Pure_best.pth" # 💡 對齊微調產線

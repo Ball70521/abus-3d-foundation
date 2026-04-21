@@ -1,64 +1,66 @@
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3"
+import yaml # 💡 新增：用來解析設定檔
+import json
+import argparse
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 import wandb
-import argparse
-import json
 
 from dataset_seg_fixed import ABUS_MultiFile_Dataset 
-# 💡 引入模型庫
 from model_swin_encoder import ABUS_3D_SwinEncoder
+from model_vit_segmentation import ABUS_ViT_UNETR
 from model_segmentation import ABUS_Swin_UNETR
 
 # ==========================================
 # 🏭 分割兵工廠 (Segmentation Factory)
 # ==========================================
 def build_segmentation_model(model_name, img_size, pretrained_path=None, device="cuda"):
-    """
-    統一配發分割模型，並自動處理各種預訓練權重 (SimMIM, MAE 等) 的載入。
-    """
     print(f"🏭 分割兵工廠啟動，正在組裝: {model_name}...")
     
     if model_name == "Swin_UNETR":
+        # 1. 先獨立把空的大腦 (Encoder) 建立出來
         encoder = ABUS_3D_SwinEncoder(img_size=img_size)
-        model = ABUS_Swin_UNETR(encoder=encoder)
         
-        # 💡 [萬用權重對接器]：通吃 SimMIM / MAE 的預訓練權重
+        # 💡 [安全載入機制]：在把大腦裝進 UNETR 之前，我們先把知識灌進去！
         if pretrained_path and os.path.exists(pretrained_path):
-            print(f"🧠 [Swin] 載入預訓練上帝之腦: {pretrained_path}")
+            print(f"🧠 [{model_name}] 正在解析上帝之腦: {pretrained_path}")
             checkpoint = torch.load(pretrained_path, map_location='cpu')
             
-            encoder_weights = {}
+            clean_encoder_weights = {}
             for k, v in checkpoint.items():
-                if k.startswith('encoder.'): 
-                    encoder_weights[k] = v
-                # 如果是預訓練的 Encoder 權重但沒前綴，我們幫它加上 'encoder.'
-                elif not k.startswith('decoder') and not k.startswith('out') and not k.startswith('head'):
-                    encoder_weights[f'encoder.{k}'] = v
-                    
-            missing, unexpected = model.load_state_dict(encoder_weights, strict=False)
-            print(f"✅ [Swin] Encoder 權重載入完成！(遺漏層數通常是 Decoder，屬正常現象)")
-        else:
-            print(f"⚠️ 找不到預訓練權重 {pretrained_path}，將從零開始 (Random Initialization)！")
+                # 剔除 LeJEPA / MAE 專屬的預訓練殘留物
+                if any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head']):
+                    continue
+                
+                # 脫去外衣：把 'encoder.patch_embed...' 變成乾淨的 'patch_embed...'
+                raw_key = k.replace("encoder.", "") if k.startswith("encoder.") else k
+                clean_encoder_weights[raw_key] = v
+                
+            # 直接對準純粹的 encoder 物件進行載入！這樣絕對不會對錯位！
+            missing, unexpected = encoder.load_state_dict(clean_encoder_weights, strict=False)
+            
+            print(f"✅ [{model_name}] Encoder 知識灌輸完成！")
+            if missing:
+                print(f"   ⚠️ 缺少的權重 (Missing): {len(missing)} 個 (通常是絕對位置編碼等)")
+            if unexpected:
+                print(f"   ⚠️ 多餘的權重 (Unexpected): {len(unexpected)} 個")
+
+        # 2. 把已經充滿知識的 Encoder，裝進下游的 U-Net 身體裡
+        model = ABUS_Swin_UNETR(encoder=encoder)
             
     elif model_name == "ViT_UNETR":
-        # 預留給未來純 ViT 的分割架構
-        raise NotImplementedError("純 ViT 分割模型尚未實作！")
+        model = ABUS_ViT_UNETR(img_size=img_size, patch_size=(4, 4, 4))
+        # (ViT 的安全載入邏輯可以依樣畫葫蘆，這邊先保持原樣)
         
     else:
         raise ValueError(f"❌ 找不到指定的分割模型: {model_name}")
-        
+
     return model.to(device)
 
 
-# ==========================================
-# 🎯 Loss 函數區塊 (保持你原本的優秀設計)
-# ==========================================
 class TverskyFocal_Loss(nn.Module):
-    # 💡 啟動「刺客模式」
     def __init__(self, alpha=0.8, beta=0.2, gamma=2.0):
         super().__init__()
         self.alpha = alpha
@@ -83,6 +85,7 @@ class TverskyFocal_Loss(nn.Module):
         
         return focal_loss, tversky_score.mean(), focal_loss + tversky_loss
 
+
 class DiceCE_Loss(nn.Module):
     def __init__(self):
         super().__init__()
@@ -101,62 +104,65 @@ class DiceCE_Loss(nn.Module):
         dice_loss = 1.0 - dice_score.mean()
         return ce_loss, dice_score.mean(), ce_loss + dice_loss
 
+
 # ==========================================
-# 🚀 主微調產線
+# 🚀 主微調產線 (Config-Driven)
 # ==========================================
 if __name__ == "__main__":
-    print("🌟 啟動 ABUS Foundation Model: 統一微調產線...")
+    print("🌟 啟動 ABUS Foundation Model: 設定驅動微調產線...")
     
     parser = argparse.ArgumentParser()
     parser.add_argument("--fold", type=int, default=1)
+    parser.add_argument("--config", type=str, required=True, help="YAML 設定檔路徑") # 💡 接收外部 YAML
     args = parser.parse_args()
 
-    with open("kfold_plan.json", "r") as f:
+    # 1. 讀取 SSOT 設定檔
+    with open(args.config, "r") as f:
+        yaml_config = yaml.safe_load(f)
+
+    # 2. 讀取 K-Fold 切分計畫
+    with open(yaml_config.get("k_fold_plan", "kfold_plan.json"), "r") as f:
         plans = json.load(f)
     current_plan = next(p for p in plans if p["fold"] == args.fold)
 
-    # 💡 核心設定檔 (隨時切換實驗)
+    # 3. 啟動 W&B，並將整個 yaml_config 餵進去託管
     wandb.init(
-        project="ABUS_3D_Segmentation",
-        name=f"Finetune_SwinMAE_Fold_{args.fold}", 
-        config={
-            "model_name": "Swin_UNETR",  # 🎯 指定模型架構
-            "pretrained": "weights/pretrain_Swin_MAE_Pretrain_128_best.pth", # 🎯 指定預訓練權重來源
-            
-            "learning_rate_encoder": 3e-5, 
-            "learning_rate_decoder": 3e-4, 
-            "epochs": 300,
-            "batch_size": 4,               
-            "accumulation_steps": 4, 
-            "crop_size": (64, 64, 64), 
-            "pos_ratio": 0.4,
-            "save_tag": "SwinMAE_64_Finetune"
-        }
+        project=yaml_config["project_name"],
+        name=f"{yaml_config['run_name']}_Fold_{args.fold}", 
+        tags=yaml_config["tags"],
+        config=yaml_config 
     )
-    config = wandb.config
+    config = wandb.config 
+    
+    # 💡 啟動雙卡加速
+    os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3"
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     
-    IMG_DIR = "../ABUSdata/datasets/finetune_fix/train_images"
-    MASK_DIR = "../ABUSdata/datasets/finetune_fix/train_masks"
-    
-    dataset = ABUS_MultiFile_Dataset(img_dir=IMG_DIR, mask_dir=MASK_DIR, file_list=current_plan["train"], crop_size=config.crop_size, pos_ratio=config.pos_ratio)
+    # 4. 初始化 Dataset，參數全部從 config 動態取得
+    crop_size_tuple = tuple(config.crop_size) # YAML 解析出來是 list，安全轉型為 tuple
+    dataset = ABUS_MultiFile_Dataset(
+        img_dir=config.img_dir, 
+        mask_dir=config.mask_dir, 
+        file_list=current_plan["train"], 
+        crop_size=crop_size_tuple, 
+        pos_ratio=config.pos_ratio
+    )
     dataloader = DataLoader(dataset, batch_size=config.batch_size, shuffle=True, num_workers=8, pin_memory=True)
 
-    # 💡 透過兵工廠動態呼叫分割模型並載入預訓練大腦！
+    # 5. 兵工廠自動組裝模型
     segmenter = build_segmentation_model(
         model_name=config.model_name, 
-        img_size=config.crop_size, 
-        pretrained_path=config.pretrained, 
+        img_size=crop_size_tuple, 
+        pretrained_path=config.pretrained_path, 
         device=device
     )
 
     if torch.cuda.device_count() > 1:
         segmenter = nn.DataParallel(segmenter)
 
-    criterion = TverskyFocal_Loss(alpha=0.5, beta=0.5, gamma=2.0)
-    # criterion = DiceCE_Loss()
+    criterion = DiceCE_Loss()
 
-    # 💡 差異化學習率 (Encoder 鎖定微調，Decoder 快速學習)
+    # 6. 設定差異化學習率
     encoder_params, decoder_params = [], []
     for name, param in segmenter.named_parameters():
         if 'encoder' in name:
@@ -165,14 +171,15 @@ if __name__ == "__main__":
             decoder_params.append(param)
 
     optimizer = optim.AdamW([
-        {'params': encoder_params, 'lr': config.learning_rate_encoder},
-        {'params': decoder_params, 'lr': config.learning_rate_decoder}
-    ], weight_decay=1e-4)
+        {'params': encoder_params, 'lr': float(config.learning_rate_encoder)},
+        {'params': decoder_params, 'lr': float(config.learning_rate_decoder)}
+    ], weight_decay=float(config.weight_decay))
     
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs, eta_min=1e-6)
 
     best_dice_score = 0.0
 
+    # 7. 主訓練迴圈
     for epoch in range(config.epochs):
         print(f"\n🚀 ====== 微調 第 {epoch+1}/{config.epochs} 回合 (Fold {args.fold}) ======")
         segmenter.train()
@@ -189,6 +196,7 @@ if __name__ == "__main__":
             
             outputs = segmenter(batch_imgs)
             
+            # 💡 處理深層監督 Tuple 輸出
             if isinstance(outputs, tuple):
                 logits, ds2_logits, ds3_logits = outputs
                 
@@ -231,6 +239,7 @@ if __name__ == "__main__":
         os.makedirs("weights", exist_ok=True)
         if avg_epoch_dice > best_dice_score:
             best_dice_score = avg_epoch_dice
+            # 💡 存檔名稱自動吃 YAML 裡的 save_tag
             save_path = os.path.join("weights", f"abus_3d_{config.model_name.lower()}_best_fold{args.fold}_{config.save_tag}.pth") 
             torch.save(segmenter.module.state_dict() if isinstance(segmenter, nn.DataParallel) else segmenter.state_dict(), save_path)
             print(f"🎉 發現更高重疊率，已更新最佳權重至 {save_path}")

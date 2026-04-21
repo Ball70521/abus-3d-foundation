@@ -1,0 +1,35 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Swin_LeJEPA"
+tags: ["LeJEPA", "Pretrain", "Swin", "Feature_Prediction", "EMA"]
+
+# ==========================================
+# 模型架構與任務設定
+# ==========================================
+model_name: "Swin_LeJEPA"  # 💡 呼叫兵工廠裡的新武器
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+
+# 💡 預訓練核心任務參數
+mask_ratio: 0.60       # JEPA 通常也使用 60%~70% 的高遮蔽率來強迫學習全局特徵
+lambda_sigreg: 0.5
+dae_weight: 0.0        # 第一輪先關閉雜訊，純粹測試特徵預測能力
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+epochs: 400
+warmup_epochs: 40
+batch_size: 4
+accumulation_steps: 4
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑與存檔設定
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_Swin_LeJEPA_best.pth" # 💡 產出我們最強的大腦

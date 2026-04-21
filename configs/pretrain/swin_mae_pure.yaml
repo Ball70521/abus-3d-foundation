@@ -1,0 +1,35 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Swin_MAE_Pure"
+tags: ["Baseline", "Pretrain", "Swin", "MAE", "Pure"]
+
+# ==========================================
+# 模型架構與任務設定
+# ==========================================
+model_name: "Swin_MAE"
+use_edge_target: False  # 💡 指示兵工廠開啟學長特調的邊緣萃取
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+
+# 💡 MAE 通常使用較高的遮蔽率
+mask_ratio: 0.75       # 遮蔽 75%
+dae_weight: 0.0        
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+epochs: 400
+warmup_epochs: 40
+batch_size: 4
+accumulation_steps: 4
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑與存檔設定
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_Swin_MAE_Edge_best.pth" # 💡 對齊微調產線

@@ -75,30 +75,18 @@ class ABUS_MultiFile_Dataset(Dataset):
         mask_crop = mask[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
 
         # 將 uint8 (0-255) 轉回 Tensor 並除以 255 變成 0-1
-        img_tensor = torch.from_numpy(img_crop.copy()).float().unsqueeze(0) / 255.0
+        # img_tensor = torch.from_numpy(img_crop.copy()).float().unsqueeze(0) / 255.0
+        img_crop_float = img_crop.astype(np.float32)
+        p_low, p_high = np.percentile(img_crop_float, [0.1, 99.9])
+        
+        if p_high - p_low > 1e-5:
+            img_crop_float = np.clip(img_crop_float, p_low, p_high)
+            img_crop_float = (img_crop_float - p_low) / (p_high - p_low)
+        else:
+            img_crop_float = img_crop_float / (np.max(img_crop_float) + 1e-8) # 防呆機制
+            
+        img_tensor = torch.from_numpy(img_crop_float).float().unsqueeze(0)
+        
         mask_tensor = torch.from_numpy(mask_crop.copy()).long()
 
-        # # ==========================================
-        # # 💡 終極戰術：將實心 Label 掏空成 3D 邊界 (Edge Map)
-        # # ==========================================
-        # # 1. 為了使用卷積等級的切片操作，先把它擴張成 (1, 1, D, H, W) 並轉成浮點數
-        # m = mask_tensor.unsqueeze(0).unsqueeze(0).float()
-        
-        # # 2. 計算三個維度的差異 (梯度)
-        # grad_d = torch.abs(m[:, :, 1:, :, :] - m[:, :, :-1, :, :])
-        # grad_h = torch.abs(m[:, :, :, 1:, :] - m[:, :, :, :-1, :])
-        # grad_w = torch.abs(m[:, :, :, :, 1:] - m[:, :, :, :, :-1])
-        
-        # # 3. 補零對齊，維持 (D, H, W) 尺寸不變
-        # grad_d = F.pad(grad_d, (0, 0, 0, 0, 0, 1))
-        # grad_h = F.pad(grad_h, (0, 0, 0, 1, 0, 0))
-        # grad_w = F.pad(grad_w, (1, 0, 0, 0, 0, 0))
-        
-        # # 4. 合併三個方向的梯度，並限制最大值為 1 (形成純粹的 0 與 1 邊界圖)
-        # edge_mask = torch.clamp(grad_d + grad_h + grad_w, 0.0, 1.0)
-        
-        # # 5. 轉回 Dataset 預期的 (D, H, W) 形狀與 long 型態
-        # mask_tensor = edge_mask.squeeze(0).squeeze(0).long()
-        # # ==========================================
-        
         return img_tensor, mask_tensor

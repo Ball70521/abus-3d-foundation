@@ -1,0 +1,33 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Classification"
+run_name: "Cls_Swin_LeJEPA_LinearProbing"
+tags: ["Classification", "LeJEPA", "FoundationModel_Test"]
+
+# ==========================================
+# 模型與權重設定
+# ==========================================
+model_name: "Swin_Classifier"
+# 💡 載入你目前表現最穩定、無 DAE 干擾的 0.4640 大腦！
+pretrained_path: "weights/pretrain_Swin_LeJEPA_best.pth"
+
+# 💡 核心策略：Freeze Encoder，測試特徵的線性可分性
+freeze_encoder: False  # 這裡我們不凍結了，讓模型有機會微調特徵，看看能不能再提升一點點性能
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+crop_size: [64, 64, 64]
+epochs: 100
+batch_size: 16            # 分類任務參數較少，Batch Size 開 16 訓練速度極快
+learning_rate_encoder: 1.0e-5  # 給大腦極小的 LR，讓它微調就好，保護高階特徵
+learning_rate_head: 1.0e-3
+pos_ratio: 0.5            # 正負樣本嚴格 1:1，避免分類器學到全猜「無腫瘤」的捷徑
+
+# ==========================================
+# 資料路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+k_fold_plan: "kfold_plan.json"

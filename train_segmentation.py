@@ -161,6 +161,7 @@ if __name__ == "__main__":
         segmenter = nn.DataParallel(segmenter)
 
     criterion = DiceCE_Loss()
+    # criterion = TverskyFocal_Loss(alpha=0.6, beta=0.4, gamma=2.0)
 
     # 6. 設定差異化學習率
     encoder_params, decoder_params = [], []

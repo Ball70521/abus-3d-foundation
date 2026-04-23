@@ -9,10 +9,12 @@ from scipy import ndimage
 from skimage.measure import marching_cubes
 import plotly.graph_objects as go
 
-# 💡 核心模型架構
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_segmentation import ABUS_Swin_UNETR
 from model_vit_segmentation import ABUS_ViT_UNETR
+
+from train_classification import ABUS_3D_SwinClassifier
+from cascade_filter import filter_false_positives_with_classifier
 
 # ==========================================
 # ⚙️ 全局配置區
@@ -24,6 +26,7 @@ CONFIG = {
     "patient_id": "case_001.npy",
     "model_type": "Swin_UNETR",  # 或 "ViT_UNETR"
     "weights_path": "weights/abus_3d_swin_unetr_best_fold1_Swin_LeJEPA_64_Finetune.pth",
+    "cls_weights_path": "weights/abus_3d_cls_best_fold1_Cls_Swin_LeJEPA_LinearProbing.pth",
     "img_dir": "../ABUSdata/datasets/finetune_fix/train_images",
     "mask_dir": "../ABUSdata/datasets/finetune_fix/train_masks",
     "patch_size": (64, 64, 64),
@@ -65,6 +68,22 @@ def build_safe_model(model_name, patch_size, weights_path, device):
     else:
         raise FileNotFoundError(f"❌ 找不到權重檔: {weights_path}")
     
+    return model.to(device).eval()
+
+def build_classifier_model(weights_path, device):
+    """ 💡 [新增] 啟動海關審查署，組裝分類大腦 """
+    print("🕵️ 啟動海關審查署，組裝分類大腦...")
+    model = ABUS_3D_SwinClassifier(img_size=(64, 64, 64))
+    
+    if os.path.exists(weights_path):
+        checkpoint = torch.load(weights_path, map_location='cpu')
+        # 自動處理 DataParallel 的 module. 字首
+        clean_state_dict = {k.replace('module.', ''): v for k, v in checkpoint.items()}
+        model.load_state_dict(clean_state_dict, strict=True)
+        print(f"✅ 成功載入分類權重: {weights_path}")
+    else:
+        raise FileNotFoundError(f"❌ 找不到分類權重檔: {weights_path}")
+        
     return model.to(device).eval()
 
 def clean_noise(pred_mask, threshold):
@@ -212,29 +231,41 @@ def generate_3d_view(mask_gt, mask_pred, raw_img, save_path):
 # ==========================================
 
 if __name__ == "__main__":
-    # 1. 準備模型
-    model = build_safe_model(CONFIG["model_type"], CONFIG["patch_size"], CONFIG["weights_path"], CONFIG["device"])
+    # 1. 準備模型 (⚔️ 雙刀流啟動：分割 + 分類)
+    seg_model = build_safe_model(CONFIG["model_type"], CONFIG["patch_size"], CONFIG["weights_path"], CONFIG["device"])
+    cls_model = build_classifier_model(CONFIG["cls_weights_path"], CONFIG["device"])
     
     # 2. 載入資料
     img = np.load(os.path.join(CONFIG["img_dir"], CONFIG["patient_id"]))
     gt = np.load(os.path.join(CONFIG["mask_dir"], CONFIG["patient_id"]))
     
-    # 3. 滑動視窗推論
-    prob_map = sliding_window_inference(model, img, CONFIG["patch_size"], CONFIG["stride"])
+    # 3. 第一階段：激進分割 (Sliding Window)
+    prob_map = sliding_window_inference(seg_model, img, CONFIG["patch_size"], CONFIG["stride"])
     pred_mask = (prob_map > CONFIG["threshold"]).astype(np.uint8)
     
-    # 4. 後處理：清理雜訊
+    # 4. 前置處理：清理微小物理雜訊 (減輕分類大腦的計算負擔)
     clean_mask = clean_noise(pred_mask, CONFIG["shell_threshold"])
     
-    # 5. 計算區域 Dice (定量評估)
-    dice = (2.0 * np.sum(clean_mask * gt)) / (np.sum(clean_mask) + np.sum(gt) + 1e-8)
-    print(f"📊 患者 {CONFIG['patient_id']} 的全域 Dice Score: {dice:.4f}")
+    # 💡 5. 第二階段：終極殺招 - 級聯假陽性審查 (Cascade Filtering)
+    print("\n🛡️ 進入第二階段：分類大腦假陽性審查")
+    final_mask = filter_false_positives_with_classifier(
+        img_numpy=img,
+        pred_mask=clean_mask,
+        classifier_model=cls_model,
+        device=CONFIG["device"],
+        crop_size=CONFIG["patch_size"],
+        threshold=0.5 # 惡性機率 >= 0.5 才放行
+    )
+    
+    # 6. 計算區域 Dice (使用嚴格過濾後的 final_mask)
+    dice = (2.0 * np.sum(final_mask * gt)) / (np.sum(final_mask) + np.sum(gt) + 1e-8)
+    print(f"📊 患者 {CONFIG['patient_id']} 的級聯全域 Dice Score: {dice:.4f}")
 
+    # 7. 導出 2D/3D 結果
     save_2d_comparison(
-        img, gt, clean_mask, 
+        img, gt, final_mask, 
         crop_size=CONFIG["display_crop_size"], 
-        save_path=f"2D_Slice_{CONFIG['patient_id'].split('.')[0]}.png"
+        save_path=f"visualizations/2D_Slice_{CONFIG['patient_id'].split('.')[0]}_Cascade.png"
     )
 
-    # 6. 導出結果
-    generate_3d_view(gt, clean_mask, img, f"Visual_{CONFIG['patient_id'].split('.')[0]}.html")
+    generate_3d_view(gt, final_mask, img, f"visualizations/3D_{CONFIG['patient_id'].split('.')[0]}_Cascade.html")

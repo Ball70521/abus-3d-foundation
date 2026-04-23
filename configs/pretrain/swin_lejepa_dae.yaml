@@ -1,0 +1,22 @@
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Swin_LeJEPA_DAE"
+tags: ["LeJEPA", "Pretrain", "Swin", "D-JEPA", "DAE"]
+
+model_name: "Swin_LeJEPA"
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+
+mask_ratio: 0.60       
+lambda_sigreg: 0.5     
+dae_weight: 0.5        # 💡 解除封印！開啟去噪機制 (數值只要大於0就會觸發 DAE 資料流)
+
+epochs: 400
+warmup_epochs: 40
+batch_size: 4
+accumulation_steps: 4
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_Swin_LeJEPA_DAE_best.pth"

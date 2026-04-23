@@ -1,0 +1,33 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Classification"
+run_name: "Cls_Swin_SimMIM_DAE"
+tags: ["Classification", "SimMIM", "DAE", "FoundationModel_Test"]
+
+# ==========================================
+# 模型與權重設定
+# ==========================================
+model_name: "Swin_Classifier"
+
+pretrained_path: "weights/pretrain_Swin_SimMIM_DAE_best.pth" 
+
+freeze_encoder: False
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+crop_size: [64, 64, 64]
+epochs: 100
+batch_size: 16
+pos_ratio: 0.5
+
+learning_rate_encoder: 1.0e-5  
+learning_rate_head: 1.0e-3     
+
+# ==========================================
+# 資料路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+k_fold_plan: "kfold_plan.json"

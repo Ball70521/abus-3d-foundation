@@ -187,9 +187,14 @@ if __name__ == "__main__":
                 
             elif config.model_name == "Swin_LeJEPA":
                 global_step += 1
-                # 💡 取出論文建議的 lambda_sigreg，預設 0.5
                 lambd = config.get("lambda_sigreg", 0.5)
-                loss, masked_feat, mask_grid = model(batch_noisy, global_step=global_step, mask_ratio=config.mask_ratio, lambd=lambd)
+                
+                # 💡 [新增] 判斷是否開啟 DAE，如果有，就把 batch_clean 餵給模型當解答
+                use_dae = config.get("dae_weight", 0.0) > 0
+                clean_input = batch_clean if use_dae else None
+                
+                # 💡 將 clean_input 傳進 forward 裡面
+                loss, masked_feat, mask_grid = model(batch_noisy, imgs_clean=clean_input, global_step=global_step, mask_ratio=config.mask_ratio, lambd=lambd)
                 loss = loss.mean()
                 
             elif config.model_name == "STUNet_DAE":

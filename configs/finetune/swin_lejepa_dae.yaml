@@ -1,0 +1,36 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_Swin_LeJEPA_DAE"
+tags: ["LeJEPA", "Finetune", "Swin", "D-JEPA", "DAE"]
+save_tag: "Swin_LeJEPA_DAE_64_Finetune"
+
+# ==========================================
+# 模型架構與預訓練權重
+# ==========================================
+model_name: "Swin_UNETR"
+# 💡 精準對齊剛剛練好的去噪完全體大腦
+pretrained_path: "weights/pretrain_Swin_LeJEPA_DAE_best.pth" 
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4
+accumulation_steps: 4
+
+# 💡 保持分層學習率：保護 Encoder 萃取出的高階去噪特徵
+learning_rate_encoder: 1.0e-4
+learning_rate_decoder: 3.0e-4 
+weight_decay: 1.0e-4
+
+# ==========================================
+# 資料路徑
+# ==========================================
+k_fold_plan: "kfold_plan.json"
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"

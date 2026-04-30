@@ -18,6 +18,7 @@ from model_swin_simmim import ABUS_3D_Swin_SimMIM
 from model_swin_mae import ABUS_3D_SwinMAE
 from model_mae import ABUS_3D_ViT_MAE
 from model_swin_lejepa import ABUS_3D_Swin_LeJEPA
+from model_convnext_v2_3d import ConvNeXtV2_SimMIM_DAE
 
 # ==========================================
 # 🏭 預訓練模型兵工廠 (Factory Pattern)
@@ -42,7 +43,12 @@ def build_pretrain_model(config, device):
     
     elif model_name == "Swin_LeJEPA":
         model = ABUS_3D_Swin_LeJEPA(img_size=img_size, patch_size=patch_size)
-        
+    elif config.model_name == "ConvNeXt_V2":
+        model = ConvNeXtV2_SimMIM_DAE(
+            img_size=tuple(config.img_size),
+            in_chans=config.in_chans,
+            embed_dim=config.embed_dim
+        )
     elif model_name == "STUNet_DAE":
         raise NotImplementedError("STU-Net 預訓練尚未實作")
         
@@ -196,7 +202,24 @@ if __name__ == "__main__":
                 # 💡 將 clean_input 傳進 forward 裡面
                 loss, masked_feat, mask_grid = model(batch_noisy, imgs_clean=clean_input, global_step=global_step, mask_ratio=config.mask_ratio, lambd=lambd)
                 loss = loss.mean()
+            elif config.model_name == "ConvNeXt_V2":
+                # 💡 1. 動態生成 3D Mask (對應 Stem 降維 4 倍後的 16x16x16 空間)
+                B, _, D, H, W = batch_noisy.shape
+                fD, fH, fW = D // 4, H // 4, W // 4
+                num_patches = fD * fH * fW
+                num_mask = int(num_patches * config.mask_ratio)
                 
+                mask = torch.zeros(B, num_patches, device=device, dtype=torch.bool)
+                for i in range(B):
+                    idx = torch.randperm(num_patches)[:num_mask]
+                    mask[i, idx] = True
+                mask_grid = mask.view(B, fD, fH, fW)
+                
+                # 💡 2. CNN 前向傳播 (傳入影像與 Mask，模型會自動把對應區域替換成 Mask Token)
+                pred_imgs = model(batch_noisy, mask=mask_grid)
+                
+                # 💡 3. 計算 Loss (SimMIM+DAE 精神：直接對整張圖算 L1 Loss，強迫重建乾淨影像)
+                loss = F.l1_loss(pred_imgs, batch_clean)
             elif config.model_name == "STUNet_DAE":
                 pass
             # ---------------------------------

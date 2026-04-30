@@ -12,6 +12,8 @@ from dataset_seg_fixed import ABUS_MultiFile_Dataset
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_vit_segmentation import ABUS_ViT_UNETR
 from model_segmentation import ABUS_Swin_UNETR
+from model_convnext_v2_3d import ConvNeXtV2_3D_Encoder
+from model_convnext_unetr import ABUS_ConvNeXt_UNETR
 
 # ==========================================
 # 🏭 分割兵工廠 (Segmentation Factory)
@@ -53,7 +55,27 @@ def build_segmentation_model(model_name, img_size, pretrained_path=None, device=
     elif model_name == "ViT_UNETR":
         model = ABUS_ViT_UNETR(img_size=img_size, patch_size=(4, 4, 4))
         # (ViT 的安全載入邏輯可以依樣畫葫蘆，這邊先保持原樣)
+    elif model_name == "ConvNeXt_UNETR":
+        # 1. 建立空的大腦 (Encoder) - 使用 Tiny 等級的維度 [96, 192, 384, 768]
+        encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
         
+        # 💡 [安全載入機制]：邏輯與 Swin 完全相同，直接沿用你寫好的過濾器
+        if pretrained_path and os.path.exists(pretrained_path):
+            print(f"🧠 [{model_name}] 正在解析上帝之腦: {pretrained_path}")
+            checkpoint = torch.load(pretrained_path, map_location='cpu')
+            
+            clean_encoder_weights = {}
+            for k, v in checkpoint.items():
+                if any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head']):
+                    continue
+                raw_key = k.replace("encoder.", "") if k.startswith("encoder.") else k
+                clean_encoder_weights[raw_key] = v
+                
+            encoder.load_state_dict(clean_encoder_weights, strict=False)
+            print(f"✅ [{model_name}] Encoder 知識灌輸完成！")
+
+        # 2. 裝入 U-Net 身體
+        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
     else:
         raise ValueError(f"❌ 找不到指定的分割模型: {model_name}")
 

@@ -1,0 +1,216 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+# ==========================================
+# 🛠️ 基礎建設：支援 3D 的特製層
+# ==========================================
+
+class LayerNorm3d(nn.Module):
+    """ 
+    為 3D CNN 量身打造的 LayerNorm。
+    PyTorch 內建的 LayerNorm 預設處理最後一個維度 (channels_last)，
+    但 CNN 的張量通常是 (B, C, D, H, W)，也就是 channels_first。
+    """
+    def __init__(self, normalized_shape, eps=1e-6, data_format="channels_last"):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(normalized_shape))
+        self.bias = nn.Parameter(torch.zeros(normalized_shape))
+        self.eps = eps
+        self.data_format = data_format
+        if self.data_format not in ["channels_last", "channels_first"]:
+            raise NotImplementedError 
+        self.normalized_shape = (normalized_shape, )
+    
+    def forward(self, x):
+        if self.data_format == "channels_last":
+            return F.layer_norm(x, self.normalized_shape, self.weight, self.bias, self.eps)
+        elif self.data_format == "channels_first":
+            u = x.mean(1, keepdim=True)
+            s = (x - u).pow(2).mean(1, keepdim=True)
+            x = (x - u) / torch.sqrt(s + self.eps)
+            x = self.weight[:, None, None, None] * x + self.bias[:, None, None, None]
+            return x
+
+class GRN3d(nn.Module):
+    """ 
+    🌟 ConvNeXt V2 的靈魂：Global Response Normalization 
+    強迫不同的 Feature Channels 產生競爭，防止特徵坍塌，喚醒死去的特徵圖。
+    運算維度：(B, D, H, W, C)
+    """
+    def __init__(self, dim):
+        super().__init__()
+        self.gamma = nn.Parameter(torch.zeros(1, 1, 1, 1, dim))
+        self.beta = nn.Parameter(torch.zeros(1, 1, 1, 1, dim))
+
+    def forward(self, x):
+        # 沿著空間維度 (D, H, W) 計算 L2 Norm
+        Gx = torch.norm(x, p=2, dim=(1, 2, 3), keepdim=True)
+        # 除以所有 Channel 的平均值進行校準
+        Nx = Gx / (Gx.mean(dim=-1, keepdim=True) + 1e-6)
+        return self.gamma * (x * Nx) + self.beta + x
+
+# ==========================================
+# 🧱 核心積木：3D ConvNeXt V2 Block
+# ==========================================
+
+class ConvNeXtV2Block_3D(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        # 1. 深度卷積 (Depthwise Conv) - 大感受野 7x7x7
+        self.dwconv = nn.Conv3d(dim, dim, kernel_size=7, padding=3, groups=dim)
+        self.norm = LayerNorm3d(dim, eps=1e-6, data_format="channels_last")
+        
+        # 2. Inverted Bottleneck (類似 Transformer 的 MLP，先放大 4 倍)
+        self.pwconv1 = nn.Linear(dim, 4 * dim)
+        self.act = nn.GELU()
+        
+        # 3. 加入 GRN 喚醒特徵
+        self.grn = GRN3d(4 * dim)
+        
+        # 4. 壓縮回原始維度
+        self.pwconv2 = nn.Linear(4 * dim, dim)
+
+    def forward(self, x):
+        input = x
+        x = self.dwconv(x)
+        
+        # CNN (B, C, D, H, W) 轉為 Transformer 風格 (B, D, H, W, C) 進行 Pointwise 運算
+        x = x.permute(0, 2, 3, 4, 1)
+        x = self.norm(x)
+        x = self.pwconv1(x)
+        x = self.act(x)
+        x = self.grn(x)
+        x = self.pwconv2(x)
+        
+        # 轉回 CNN 風格 (B, C, D, H, W)
+        x = x.permute(0, 4, 1, 2, 3)
+        
+        # Residual Connection
+        x = input + x
+        return x
+
+# ==========================================
+# 🧠 CNN 上帝之腦：Encoder
+# ==========================================
+
+class ConvNeXtV2_3D_Encoder(nn.Module):
+    def __init__(self, in_chans=1, depths=[3, 3, 9, 3], dims=[96, 192, 384, 768]):
+        super().__init__()
+        self.downsample_layers = nn.ModuleList()
+        
+        # [Stem] 負責 Patchify：將 64x64x64 降維到 16x16x16
+        stem = nn.Sequential(
+            nn.Conv3d(in_chans, dims[0], kernel_size=4, stride=4),
+            LayerNorm3d(dims[0], eps=1e-6, data_format="channels_first")
+        )
+        self.downsample_layers.append(stem)
+        
+        # [Downsampling] 其餘的下採樣層 (縮小 2 倍)
+        for i in range(3):
+            downsample_layer = nn.Sequential(
+                LayerNorm3d(dims[i], eps=1e-6, data_format="channels_first"),
+                nn.Conv3d(dims[i], dims[i+1], kernel_size=2, stride=2),
+            )
+            self.downsample_layers.append(downsample_layer)
+
+        # [Stages] 堆疊 ConvNeXt V2 Block
+        self.stages = nn.ModuleList()
+        for i in range(4):
+            stage = nn.Sequential(
+                *[ConvNeXtV2Block_3D(dim=dims[i]) for _ in range(depths[i])]
+            )
+            self.stages.append(stage)
+
+        self.norm = LayerNorm3d(dims[-1], eps=1e-6, data_format="channels_first")
+        
+        # 💡 [關鍵] SimMIM 專用的可學習 Mask Token
+        # 初始化一個形狀為 [1, 96, 1, 1, 1] 的 Token
+        self.mask_token = nn.Parameter(torch.zeros(1, dims[0], 1, 1, 1))
+
+    def forward(self, x, mask=None, extract_features=True):
+        """
+        mask: 形狀為 [B, 16, 16, 16] 的布林矩陣 (1 代表該區域被挖空)
+        """
+        # 1. 通過 Stem 變成 Patch
+        x = self.downsample_layers[0](x) # 輸出形狀: [B, 96, 16, 16, 16]
+        
+        # 💡 2. 啟動 Mask Token 替換機制 (僅在預訓練時觸發)
+        if mask is not None:
+            B, C, D, H, W = x.shape
+            # 將 3D mask 擴展維度以匹配特徵圖 [B, 1, D, H, W]
+            mask_bool = mask.unsqueeze(1).bool() 
+            # 將 mask_token 擴展成與 x 同樣大小
+            mask_tokens = self.mask_token.expand(B, -1, D, H, W)
+            # 替換：如果 mask_bool 為 True，塞入 mask_token，否則保留真實特徵
+            x = torch.where(mask_bool, mask_tokens, x)
+        
+        out_features = []
+        # 3. 逐層萃取特徵
+        for i in range(4):
+            if i > 0:
+                x = self.downsample_layers[i](x)
+            x = self.stages[i](x)
+            out_features.append(x)
+            
+        x = self.norm(x)
+        out_features[-1] = x
+        
+        # 分割任務需要所有階層的特徵，分類/預訓練只需要最深層
+        return out_features if extract_features else x
+
+# ==========================================
+# 🎯 預訓練任務包裝：SimMIM + DAE
+# ==========================================
+
+class ConvNeXtV2_SimMIM_DAE(nn.Module):
+    def __init__(self, img_size=(64, 64, 64), in_chans=1, embed_dim=96):
+        super().__init__()
+        # 1. 裝載大腦
+        self.encoder = ConvNeXtV2_3D_Encoder(in_chans=in_chans, dims=[embed_dim, embed_dim*2, embed_dim*4, embed_dim*8])
+        
+        # 2. 輕量級 DAE 解碼器 (從最深層 768 維，一路放大回原始影像)
+        final_dim = embed_dim * 8
+        self.decoder = nn.Sequential(
+            nn.ConvTranspose3d(final_dim, embed_dim * 4, kernel_size=2, stride=2),
+            nn.GELU(),
+            nn.ConvTranspose3d(embed_dim * 4, embed_dim * 2, kernel_size=2, stride=2),
+            nn.GELU(),
+            nn.ConvTranspose3d(embed_dim * 2, embed_dim, kernel_size=2, stride=2),
+            nn.GELU(),
+            nn.ConvTranspose3d(embed_dim, in_chans, kernel_size=4, stride=4)
+        )
+
+    def forward(self, x, mask):
+        # 1. 帶有 Mask 的特徵萃取
+        features = self.encoder(x, mask=mask, extract_features=True)
+        # 2. 取出最深層特徵
+        latent = features[-1]
+        # 3. 重建 3D 影像
+        x_rec = self.decoder(latent)
+        return x_rec
+
+
+# ==========================================
+# 📊 分類任務包裝：CNN Classifier
+# ==========================================
+class ConvNeXtV2_Classifier(nn.Module):
+    def __init__(self, in_chans=1, embed_dim=96, num_classes=1):
+        super().__init__()
+        # 1. 裝載大腦
+        self.encoder = ConvNeXtV2_3D_Encoder(in_chans=in_chans, dims=[embed_dim, embed_dim*2, embed_dim*4, embed_dim*8])
+        
+        # 2. 全局池化層 (將 3D 空間特徵壓縮成單一向量)
+        self.avgpool = nn.AdaptiveAvgPool3d(1)
+        
+        # 3. 分類頭 (768 維 -> 1 維機率)
+        self.head = nn.Linear(embed_dim * 8, num_classes)
+
+    def forward(self, x):
+        # 取得最深層特徵 [B, 768, D', H', W']
+        feat = self.encoder(x, extract_features=False) 
+        # 池化並壓平 [B, 768]
+        pooled_out = self.avgpool(feat).flatten(1)
+        # 輸出惡性機率 (Logits)
+        logits = self.head(pooled_out)
+        return logits

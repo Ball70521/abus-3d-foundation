@@ -1,0 +1,40 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_ConvNeXt_V2_SimMIM_DAE"
+tags: ["ConvNeXt_V2", "Pretrain", "CNN", "SimMIM", "DAE"]
+
+# ==========================================
+# 模型架構設定
+# ==========================================
+model_name: "ConvNeXt_V2"
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+img_size: [64, 64, 64]     # 給 CNN 內部初始化使用
+in_chans: 1
+embed_dim: 96
+
+# ==========================================
+# SimMIM 遮蔽策略 (Masking Strategy)
+# ==========================================
+mask_patch_size: [4, 4, 4] 
+mask_ratio: 0.60           
+dae_weight: 0.5            # 💡 完全對齊：開啟去噪機制
+
+# ==========================================
+# 訓練超參數 (Hyperparameters)
+# ==========================================
+epochs: 400                # 💡 完全對齊
+warmup_epochs: 40          # 💡 完全對齊
+batch_size: 4              # 💡 避免 3D CNN 爆顯存 (OOM)
+accumulation_steps: 4      # 💡 梯度累積，確保有效 Batch Size = 16
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix" # 💡 修正回無標註的預訓練資料集
+save_path: "weights/pretrain_ConvNeXt_V2_SimMIM_DAE_best.pth"

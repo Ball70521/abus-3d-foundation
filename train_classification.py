@@ -13,6 +13,7 @@ from sklearn.metrics import roc_auc_score, accuracy_score, f1_score
 # 💡 載入你剛剛寫好的「智慧採樣」分類資料集
 from dataset_classification import ABUS_Classification_Dataset
 from model_swin_encoder import ABUS_3D_SwinEncoder
+from model_convnext_v2_3d import ConvNeXtV2_Classifier
 
 # ==========================================
 # 🧠 1. 分類模型架構 (Backbone + GAP + MLP Head)
@@ -49,7 +50,15 @@ class ABUS_3D_SwinClassifier(nn.Module):
 def build_classifier(config, device):
     print(f"🏭 分類兵工廠啟動，正在組裝: {config.model_name}...")
     img_size_tuple = tuple(config.crop_size)
-    model = ABUS_3D_SwinClassifier(img_size=img_size_tuple)
+
+    # 💡 依據 YAML 動態組裝模型
+    if config.model_name == "Swin_Classifier":
+        model = ABUS_3D_SwinClassifier(img_size=img_size_tuple)
+    elif config.model_name == "ConvNeXt_V2_Classifier":
+        # CNN 的架構天生自帶全局池化，不需要傳入 img_size
+        model = ConvNeXtV2_Classifier(in_chans=1, embed_dim=96, num_classes=1)
+    else:
+        raise ValueError(f"❌ 找不到指定的分類模型架構: {config.model_name}")
 
     if config.get("pretrained_path") and os.path.exists(config.pretrained_path):
         print(f"🧠 正在解析上帝之腦: {config.pretrained_path}")
@@ -58,6 +67,7 @@ def build_classifier(config, device):
         # 安全過濾：只抓 encoder 開頭的，並且脫掉前綴
         clean_weights = {}
         for k, v in checkpoint.items():
+            # 這個過濾網對 ConvNeXt_V2 一樣完美生效！
             if 'encoder' in k and not any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head']):
                 raw_key = k.replace("encoder.", "") if k.startswith("encoder.") else k
                 clean_weights[raw_key] = v

@@ -10,6 +10,8 @@ from dataset_seg_fixed import ABUS_MultiFile_Dataset
 from model_swin_encoder import ABUS_3D_SwinEncoder
 from model_segmentation import ABUS_Swin_UNETR
 from model_vit_segmentation import ABUS_ViT_UNETR
+from model_convnext_v2_3d import ConvNeXtV2_3D_Encoder
+from model_convnext_unetr import ABUS_ConvNeXt_UNETR
 
 # ==========================================
 # 🎯 實驗切換區 (已刪除！)
@@ -67,6 +69,9 @@ if __name__ == "__main__":
     if MODEL_NAME == "Swin_UNETR":
         encoder = ABUS_3D_SwinEncoder(img_size=CROP_SIZE)
         segmenter = ABUS_Swin_UNETR(encoder=encoder).to(device)
+    elif MODEL_NAME == "ConvNeXt_UNETR":
+        encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
+        segmenter = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2).to(device)
     elif MODEL_NAME == "ViT_UNETR":
         # 💡 吃 YAML 裡面的 patch_size，防呆預設為 (8,8,8) 以防 OOM
         p_size = tuple(yaml_config.get("patch_size", [8, 8, 8]))

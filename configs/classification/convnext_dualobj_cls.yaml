@@ -1,0 +1,34 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Classification"
+run_name: "Cls_ConvNeXt_DualObj_LinearProbing"
+tags: ["Classification", "ConvNeXt_V2", "DualObjective", "LinearProbing"]
+
+# ==========================================
+# 模型與權重設定
+# ==========================================
+model_name: "ConvNeXt_V2_Classifier" # 💡 這裡依然用 V2_Classifier，因為分類頭結構一樣
+# 💡 載入新鮮出爐的雙目標神級大腦
+pretrained_path: "weights/pretrain_ConvNeXt_DualObj_best.pth" 
+
+# 💡 第一階段：凍結大腦，測試純粹的特徵線性可分性
+freeze_encoder: True 
+
+# ==========================================
+# 超參數 (Hyperparameters)
+# ==========================================
+crop_size: [64, 64, 64]
+epochs: 100
+batch_size: 16
+pos_ratio: 0.5
+
+learning_rate_encoder: 1.0e-5  
+learning_rate_head: 1.0e-3     
+
+# ==========================================
+# 資料路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+k_fold_plan: "kfold_plan.json"

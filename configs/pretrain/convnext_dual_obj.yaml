@@ -1,0 +1,42 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_ConvNeXt_DualObj"
+tags: ["ConvNeXt_V2", "Pretrain", "DualObjective", "EMA", "SimMIM", "DAE"]
+
+# ==========================================
+# 模型架構設定
+# ==========================================
+model_name: "ConvNeXt_DualObj"   # 💡 觸發我們剛剛寫好的雙目標預訓練兵工廠分支
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+img_size: [64, 64, 64]     
+in_chans: 1
+embed_dim: 96
+
+# ==========================================
+# 🌟 雙目標 & 遮蔽策略 (Dual-Objective Strategy)
+# ==========================================
+mask_patch_size: [4, 4, 4] 
+mask_ratio: 0.60           
+dae_weight: 0.5            
+feature_weight: 1.0
+ema_momentum: 0.996
+
+# ==========================================
+# 訓練超參數 (Hyperparameters) - 嚴格對齊舊版
+# ==========================================
+epochs: 400                
+warmup_epochs: 40          
+batch_size: 4              
+accumulation_steps: 4      
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix" 
+save_path: "weights/pretrain_ConvNeXt_DualObj_best.pth" 

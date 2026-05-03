@@ -1,0 +1,36 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_ConvNeXt_DualObj"
+tags: ["ConvNeXt_V2", "Finetune", "CNN", "DualObjective", "EMA"]
+save_tag: "ConvNeXt_DualObj_64_Finetune"
+
+# ==========================================
+# 模型架構與預訓練權重
+# ==========================================
+model_name: "ConvNeXt_UNETR"
+# 💡 指向剛剛練好、具備「雙重人格」(特徵對齊+像素重建) 的最強大腦
+pretrained_path: "weights/pretrain_ConvNeXt_DualObj_best.pth" 
+
+# ==========================================
+# 超參數 (Hyperparameters) - 嚴格對齊，確保消融實驗公平性
+# ==========================================
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4
+accumulation_steps: 4
+
+# 💡 保持分層學習率：保護雙目標預訓練所萃取出的「高階語義特徵」不被破壞
+learning_rate_encoder: 1.0e-4
+learning_rate_decoder: 3.0e-4 
+weight_decay: 1.0e-4
+
+# ==========================================
+# 資料路徑
+# ==========================================
+k_fold_plan: "kfold_plan.json"
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"

@@ -214,3 +214,78 @@ class ConvNeXtV2_Classifier(nn.Module):
         # 輸出惡性機率 (Logits)
         logits = self.head(pooled_out)
         return logits
+
+# ==========================================
+# 🎯 [進化版] 雙目標預訓練：SimMIM + 特徵對齊 (EMA Teacher)
+# ==========================================
+
+class ConvNeXtV2_DualObjective_Pretrainer(nn.Module):
+    def __init__(self, img_size=(64, 64, 64), in_chans=1, embed_dim=96):
+        super().__init__()
+        
+        # 1. 👦 Student 大腦 (負責學習，看被挖洞的髒圖)
+        self.student_encoder = ConvNeXtV2_3D_Encoder(in_chans=in_chans, dims=[embed_dim, embed_dim*2, embed_dim*4, embed_dim*8])
+        
+        # 2. 🧑‍🏫 Teacher 大腦 (負責提供標準答案，看完整的乾淨圖)
+        self.teacher_encoder = ConvNeXtV2_3D_Encoder(in_chans=in_chans, dims=[embed_dim, embed_dim*2, embed_dim*4, embed_dim*8])
+        
+        # 💡 [系統安全鎖]：凍結 Teacher 的梯度，並確保初始權重與 Student 完全一致
+        for param in self.teacher_encoder.parameters():
+            param.requires_grad = False
+        self.teacher_encoder.load_state_dict(self.student_encoder.state_dict())
+
+        # 3. 像素畫家：輕量級 DAE 解碼器 (接在 Student 後面，負責畫圖)
+        final_dim = embed_dim * 8
+        self.decoder = nn.Sequential(
+            nn.ConvTranspose3d(final_dim, embed_dim * 4, kernel_size=2, stride=2),
+            nn.GELU(),
+            nn.ConvTranspose3d(embed_dim * 4, embed_dim * 2, kernel_size=2, stride=2),
+            nn.GELU(),
+            nn.ConvTranspose3d(embed_dim * 2, embed_dim, kernel_size=2, stride=2),
+            nn.GELU(),
+            nn.ConvTranspose3d(embed_dim, in_chans, kernel_size=4, stride=4)
+        )
+
+        # 4. 特徵預測頭 (Predictor)：將 Student 的特徵進行空間投影，去對齊 Teacher
+        self.predictor = nn.Sequential(
+            nn.Conv3d(final_dim, final_dim, kernel_size=3, padding=1),
+            LayerNorm3d(final_dim, data_format="channels_first"),
+            nn.GELU(),
+            nn.Conv3d(final_dim, final_dim, kernel_size=1)
+        )
+
+    @torch.no_grad()
+    def update_teacher(self, momentum=0.996):
+        """
+         EMA 更新邏輯：將 Student 的權重平滑轉移給 Teacher。
+         這個函數會在主程式 (main_pretrain.py) 每做完一次 optimizer.step() 後被呼叫。
+        """
+        for param_student, param_teacher in zip(self.student_encoder.parameters(), self.teacher_encoder.parameters()):
+            param_teacher.data = param_teacher.data * momentum + param_student.data * (1. - momentum)
+
+    def forward(self, x_noisy, x_clean, mask):
+        # ==========================================
+        # 🎓 1. Student 視角 (解題)
+        # ==========================================
+        # Student 看到的是「被挖洞的髒圖」，抽出 768 維最深層特徵
+        student_features = self.student_encoder(x_noisy, mask=mask, extract_features=True)
+        student_latent = student_features[-1] 
+
+        # 任務 A: 像素重建 (SimMIM + DAE)
+        x_rec = self.decoder(student_latent)
+
+        # 任務 B: 特徵預測 (將自己萃取出的殘缺特徵，推理成完整的特徵)
+        student_pred_feat = self.predictor(student_latent)
+
+        # ==========================================
+        # 🧑‍🏫 2. Teacher 視角 (給標準答案)
+        # ==========================================
+        with torch.no_grad():
+            # Teacher 看到的是「無挖洞的乾淨原圖」
+            # 不傳入 mask，讓 Teacher 萃取最完美的全局解剖結構
+            teacher_features = self.teacher_encoder(x_clean, mask=None, extract_features=True)
+            # 使用 detach() 徹底阻斷反向傳播的可能
+            teacher_latent = teacher_features[-1].detach() 
+
+        # 回傳這三個元件，讓主程式的 Loss 函數去計算懲罰
+        return x_rec, student_pred_feat, teacher_latent

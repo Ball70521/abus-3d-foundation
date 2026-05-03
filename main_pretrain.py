@@ -19,6 +19,7 @@ from model_swin_mae import ABUS_3D_SwinMAE
 from model_mae import ABUS_3D_ViT_MAE
 from model_swin_lejepa import ABUS_3D_Swin_LeJEPA
 from model_convnext_v2_3d import ConvNeXtV2_SimMIM_DAE
+from model_convnext_v2_3d import ConvNeXtV2_DualObjective_Pretrainer
 
 # ==========================================
 # 🏭 預訓練模型兵工廠 (Factory Pattern)
@@ -45,6 +46,12 @@ def build_pretrain_model(config, device):
         model = ABUS_3D_Swin_LeJEPA(img_size=img_size, patch_size=patch_size)
     elif config.model_name == "ConvNeXt_V2":
         model = ConvNeXtV2_SimMIM_DAE(
+            img_size=tuple(config.img_size),
+            in_chans=config.in_chans,
+            embed_dim=config.embed_dim
+        )
+    elif config.model_name == "ConvNeXt_DualObj":
+        model = ConvNeXtV2_DualObjective_Pretrainer(
             img_size=tuple(config.img_size),
             in_chans=config.in_chans,
             embed_dim=config.embed_dim
@@ -220,6 +227,34 @@ if __name__ == "__main__":
                 
                 # 💡 3. 計算 Loss (SimMIM+DAE 精神：直接對整張圖算 L1 Loss，強迫重建乾淨影像)
                 loss = F.l1_loss(pred_imgs, batch_clean)
+            elif config.model_name == "ConvNeXt_DualObj":
+                # 1. 動態生成 3D Mask (與純 SimMIM 相同)
+                B, _, D, H, W = batch_noisy.shape
+                fD, fH, fW = D // 4, H // 4, W // 4
+                num_patches = fD * fH * fW
+                num_mask = int(num_patches * config.mask_ratio)
+                
+                mask = torch.zeros(B, num_patches, device=device, dtype=torch.bool)
+                for i in range(B):
+                    idx = torch.randperm(num_patches)[:num_mask]
+                    mask[i, idx] = True
+                mask_grid = mask.view(B, fD, fH, fW)
+                
+                # 2. 啟動雙生大腦！獲得重建圖、預測特徵、標準答案特徵
+                # 注意：Student 看髒圖 (batch_noisy)，Teacher 看乾淨原圖 (batch_clean) 建立語義！
+                x_rec, student_pred_feat, teacher_latent = model(batch_noisy, batch_clean, mask=mask_grid)
+                
+                # 3. 計算 任務 A：像素重建 Loss (L1 Loss)
+                loss_pixel = F.l1_loss(x_rec, batch_clean)
+                
+                # 4. 計算 任務 B：特徵對齊 Loss (Cosine Similarity)
+                # 使用 F.cosine_similarity 並取負值，因為優化器是讓 Loss 越小越好 (-1 代表完全同向)
+                # 維度是在 channel 維度 (dim=1) 進行計算，然後對空間維度取平均
+                cos_sim = F.cosine_similarity(student_pred_feat, teacher_latent, dim=1)
+                loss_feature = -cos_sim.mean()
+                
+                # 5. 總和 Loss (使用 config.feature_weight 控制兩者的比例)
+                loss = loss_pixel + config.get("feature_weight", 1.0) * loss_feature
             elif config.model_name == "STUNet_DAE":
                 pass
             # ---------------------------------
@@ -230,7 +265,11 @@ if __name__ == "__main__":
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
                 optimizer.step()
                 
-                # 💥 這裡已經刪除了所有關於 EMA 的冗餘代碼！
+                if config.model_name == "ConvNeXt_DualObj":
+                    # 處理 DataParallel 的包裝問題
+                    base_model = model.module if isinstance(model, nn.DataParallel) else model
+                    # 使用預設的 0.996 動量進行更新
+                    base_model.update_teacher(momentum=config.get("ema_momentum", 0.996))
                 
                 optimizer.zero_grad()
                 

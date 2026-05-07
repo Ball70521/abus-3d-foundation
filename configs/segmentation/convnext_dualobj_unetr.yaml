@@ -2,8 +2,8 @@
 # 實驗識別
 # ==========================================
 project_name: "ABUS_3D_Segmentation"
-run_name: "Finetune_ConvNeXt_DualObj"
-tags: ["ConvNeXt_V2", "Finetune", "CNN", "DualObjective", "EMA"]
+run_name: "Finetune_ConvNeXt_DualObj_W01"
+tags: ["ConvNeXt_V2", "Finetune", "CNN", "DualObjective", "EMA", "Weight0.1"]
 save_tag: "ConvNeXt_DualObj_64_Finetune"
 
 # ==========================================
@@ -11,7 +11,7 @@ save_tag: "ConvNeXt_DualObj_64_Finetune"
 # ==========================================
 model_name: "ConvNeXt_UNETR"
 # 💡 指向剛剛練好、具備「雙重人格」(特徵對齊+像素重建) 的最強大腦
-pretrained_path: "weights/pretrain_ConvNeXt_DualObj_best.pth" 
+pretrained_path: "weights/pretrain_ConvNeXt_DualObj_W01_best.pth" 
 
 # ==========================================
 # 超參數 (Hyperparameters) - 嚴格對齊，確保消融實驗公平性

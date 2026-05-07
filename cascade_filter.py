@@ -2,7 +2,7 @@ import torch
 import numpy as np
 from scipy.ndimage import label
 
-def filter_false_positives_with_classifier(img_numpy, pred_mask, classifier_model, device, crop_size=(64, 64, 64), threshold=0.5):
+def filter_false_positives_with_classifier(img_numpy, pred_mask, classifier_model, device, crop_size=(64, 64, 64), threshold=0.5, gt_mask=None):
     """
     img_numpy: 原始 3D 超音波影像 (未裁切的全圖)
     pred_mask: 分割模型輸出的 3D 預測 Mask (0 或 1)
@@ -57,6 +57,20 @@ def filter_false_positives_with_classifier(img_numpy, pred_mask, classifier_mode
             # 取得判斷機率
             logits = classifier_model(tensor_img)
             prob = torch.sigmoid(logits).item()
+            
+            # ==========================================
+            # 情報收集：偷看答案，確認是真腫瘤還是假雜訊
+            # ==========================================
+            if gt_mask is not None:
+                # 計算模型切出的這塊，跟醫生標註的 GT 有多少像素重疊
+                blob_gt_overlap = np.sum(blob_mask & (gt_mask > 0))
+                is_true_tumor = blob_gt_overlap > 10 # 只要重疊超過 10 個 voxel，就視為真腫瘤
+                
+                if is_true_tumor:
+                    print(f"   🟢 [真腫瘤] 惡性機率: {prob:.4f} (與 GT 重疊: {blob_gt_overlap} 像素)")
+                else:
+                    print(f"   🔴 [假雜訊] 惡性機率: {prob:.4f}")
+            # ==========================================
             
             # 判決時刻
             if prob >= threshold:

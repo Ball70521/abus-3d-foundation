@@ -1,112 +1,121 @@
 import os
+import glob
 import random
-import torch
 import numpy as np
+import torch
 from torch.utils.data import Dataset
+from scipy.ndimage import label
 
 class ABUS_Classification_Dataset(Dataset):
-    def __init__(self, img_dir, mask_dir, file_list, crop_size=(64, 64, 64), pos_ratio=0.5):
+    def __init__(self, img_dir, mask_dir, file_list, crop_size=(64, 64, 64), pos_ratio=0.5, hard_neg_dir=None, fold=None):
         """
-        pos_ratio: 控制每個 Batch 中，正樣本 (腫瘤) 出現的機率。預設 0.5。
+        :param hard_neg_dir: 困難負樣本的根目錄 (例如 "datasets/hard_negatives")
+        :param fold: 當前的 Fold，用來確保不發生 Data Leakage
         """
         self.img_dir = img_dir
         self.mask_dir = mask_dir
         self.file_list = file_list
         self.crop_size = crop_size
         self.pos_ratio = pos_ratio
-        print(f"📦 分類資料集載入完成，共 {len(self.file_list)} 個病患案例。")
+        
+        # 💡 [新增] 困難樣本庫系統
+        self.hard_neg_files = []
+        if hard_neg_dir and fold is not None:
+            fold_dir = os.path.join(hard_neg_dir, f"fold{fold}")
+            if os.path.exists(fold_dir):
+                self.hard_neg_files = glob.glob(os.path.join(fold_dir, "*.npy"))
+                print(f"📦 [Dataset] Fold {fold} 成功掛載 {len(self.hard_neg_files)} 個困難負樣本！")
+
+        # 為了保證每個 Epoch 有足夠的採樣次數，設定虛擬長度
+        self.epoch_length = len(file_list) * 10 
 
     def __len__(self):
-        return len(self.file_list)
+        return self.epoch_length
 
-    def _get_valid_tissue_bounds(self, img):
-        """ 💡 尋找有效的組織邊界，避免切到純黑的無效區域 """
-        # 假設大於 0 的像素就是有效組織 (可依據你的資料集分布微調)
-        valid_coords = np.where(img > 10) 
-        if len(valid_coords[0]) == 0:
-            return 0, img.shape[0], 0, img.shape[1], 0, img.shape[2]
-            
-        min_d, max_d = np.min(valid_coords[0]), np.max(valid_coords[0])
-        min_h, max_h = np.min(valid_coords[1]), np.max(valid_coords[1])
-        min_w, max_w = np.min(valid_coords[2]), np.max(valid_coords[2])
-        return min_d, max_d, min_h, max_h, min_w, max_w
+    def _normalize(self, patch):
+        """ 標準的局部 0.1~99.9% 正規化 (訓練階段專用) """
+        patch = patch.astype(np.float32)
+        p_low, p_high = np.percentile(patch, [0.1, 99.9])
+        if p_high - p_low > 0:
+            patch = np.clip(patch, p_low, p_high)
+            patch = (patch - p_low) / (p_high - p_low)
+        else:
+            patch = patch / (np.max(patch) + 1e-8)
+        return patch
 
     def __getitem__(self, idx):
-        filename = self.file_list[idx]
-        img = np.load(os.path.join(self.img_dir, filename), mmap_mode='r')
-        mask = np.load(os.path.join(self.mask_dir, filename), mmap_mode='r')
-        
-        d, h, w = img.shape
-        cd, ch, cw = self.crop_size
-
-        # 決定這次要切正樣本 (1) 還是負樣本 (0)
+        # 🎲 第一層擲骰子：決定這個樣本要是 Positive 還是 Negative
         is_positive = random.random() < self.pos_ratio
         
-        # 檢查該病患是否有腫瘤，如果完全健康 (mask 全 0)，強制設為負樣本
-        fg_indices = np.where(mask > 0)
-        if len(fg_indices[0]) == 0:
-            is_positive = False
-
         if is_positive:
-            # 🎯 [正樣本採樣]：找到腫瘤中心
-            mid_d = int(np.mean(fg_indices[0]))
-            mid_h = int(np.mean(fg_indices[1]))
-            mid_w = int(np.mean(fg_indices[2]))
-            
-            # 🌪️ [終極資料增強]：大範圍隨機偏移
-            # 我們讓腫瘤中心可以在 Patch 的 [-20, 20] 範圍內隨便亂跑
-            # 這樣腫瘤有時候會在正中間，有時候會貼著邊緣，逼迫模型看遍整個 64x64x64 空間！
-            margin_d = cd // 2 - 12  # 預留一點邊緣，確保腫瘤不會整顆跑出去
-            margin_h = ch // 2 - 15
-            margin_w = cw // 2 - 15
-            
-            shift_d = random.randint(-margin_d, margin_d)
-            shift_h = random.randint(-margin_h, margin_h)
-            shift_w = random.randint(-margin_w, margin_w)
-
-            start_d = max(0, min(mid_d - cd//2 + shift_d, d - cd))
-            start_h = max(0, min(mid_h - ch//2 + shift_h, h - ch))
-            start_w = max(0, min(mid_w - cw//2 + shift_w, w - cw))
-            label = 1.0
-
-        else:
-            # 🛡️ [負樣本採樣]：在健康組織內盲切，且必須避開腫瘤
-            min_d, max_d, min_h, max_h, min_w, max_w = self._get_valid_tissue_bounds(img)
-            
-            # 設定安全防護：最多嘗試 50 次，找不到就取正中心
-            max_attempts = 50
-            start_d, start_h, start_w = 0, 0, 0
-            
-            for _ in range(max_attempts):
-                # 在有效組織範圍內隨機找起點
-                temp_d = random.randint(min_d, max(min_d, max_d - cd))
-                temp_h = random.randint(min_h, max(min_h, max_h - ch))
-                temp_w = random.randint(min_w, max(min_w, max_w - cw))
-                
-                # 檢查這個區域內有沒有碰到腫瘤的 Mask
-                crop_mask = mask[temp_d:temp_d+cd, temp_h:temp_h+ch, temp_w:temp_w+cw]
-                
-                # 💡 如果這塊區域 100% 沒有腫瘤，就是完美的負樣本！
-                if np.sum(crop_mask) == 0:
-                    start_d, start_h, start_w = temp_d, temp_h, temp_w
+            # ==========================================
+            # 🟢 產生真腫瘤 (Positive)
+            # ==========================================
+            while True:
+                f_name = random.choice(self.file_list)
+                mask = np.load(os.path.join(self.mask_dir, f_name))
+                coords = np.argwhere(mask > 0)
+                if len(coords) > 0:
                     break
+                    
+            img = np.load(os.path.join(self.img_dir, f_name))
+            center = coords.mean(axis=0).astype(int)
             
-            label = 0.0
-
-        # 進行裁切
-        img_crop = img[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
-        
-        # 基本正規化 (與你的預訓練/分割對齊)
-        img_crop = img_crop.astype(np.float32)
-        p_low, p_high = np.percentile(img_crop, [0.1, 99.9])
-        if p_high - p_low > 0:
-            img_crop = np.clip(img_crop, p_low, p_high)
-            img_crop = (img_crop - p_low) / (p_high - p_low)
+            # 稍微加一點隨機偏移 (Data Augmentation)
+            offset = [random.randint(-5, 5) for _ in range(3)]
+            center = [c + o for c, o in zip(center, offset)]
+            
+            cd, ch, cw = self.crop_size
+            d, h, w = img.shape
+            s_d = max(0, min(center[0] - cd // 2, d - cd))
+            s_h = max(0, min(center[1] - ch // 2, h - ch))
+            s_w = max(0, min(center[2] - cw // 2, w - cw))
+            
+            patch = img[s_d:s_d+cd, s_h:s_h+ch, s_w:s_w+cw]
+            patch = self._normalize(patch)
+            
+            # 回傳特徵與標籤 (1.0 代表惡性腫瘤)
+            return torch.from_numpy(patch).unsqueeze(0).float(), torch.tensor([1.0], dtype=torch.float32)
+            
         else:
-            img_crop = img_crop / (np.max(img_crop) + 1e-8)
-
-        # 轉換為 Tensor (分類任務只需要 Img 和 Label)
-        img_tensor = torch.from_numpy(img_crop).unsqueeze(0).float()
-        label_tensor = torch.tensor([label]).float() 
-
-        return img_tensor, label_tensor
+            # 🎲 第二層擲骰子：決定是 Easy 還是 Hard Negative (各佔 50%)
+            use_hard_neg = (random.random() < 0.5) and (len(self.hard_neg_files) > 0)
+            
+            if use_hard_neg:
+                # ==========================================
+                # 🔴 產生困難雜訊 (Hard Negative)
+                # ==========================================
+                # 直接從剛剛挖礦挖到的資料夾裡抽一個出來
+                hard_file = random.choice(self.hard_neg_files)
+                patch = np.load(hard_file)
+                patch = self._normalize(patch)
+                
+                # 回傳特徵與標籤 (0.0 代表假陽性雜訊)
+                return torch.from_numpy(patch).unsqueeze(0).float(), torch.tensor([0.0], dtype=torch.float32)
+                
+            else:
+                # ==========================================
+                # ⚪ 產生簡單雜訊 (Easy Negative / 黑色背景)
+                # ==========================================
+                f_name = random.choice(self.file_list)
+                img = np.load(os.path.join(self.img_dir, f_name))
+                mask = np.load(os.path.join(self.mask_dir, f_name))
+                
+                cd, ch, cw = self.crop_size
+                d, h, w = img.shape
+                
+                # 隨機盲切，確保沒有切到 GT 腫瘤
+                for _ in range(10): 
+                    s_d = random.randint(0, d - cd)
+                    s_h = random.randint(0, h - ch)
+                    s_w = random.randint(0, w - cw)
+                    patch_mask = mask[s_d:s_d+cd, s_h:s_h+ch, s_w:s_w+cw]
+                    
+                    if np.sum(patch_mask) == 0: # 確保裡面完全沒有腫瘤
+                        break
+                        
+                patch = img[s_d:s_d+cd, s_h:s_h+ch, s_w:s_w+cw]
+                patch = self._normalize(patch)
+                
+                # 回傳特徵與標籤 (0.0 代表安全背景)
+                return torch.from_numpy(patch).unsqueeze(0).float(), torch.tensor([0.0], dtype=torch.float32)

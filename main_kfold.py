@@ -2,16 +2,13 @@ import os
 import json
 import numpy as np
 import subprocess
-import argparse # 💡 新增：用來接收終端機指令
+import argparse
 
 # 你的資料夾路徑
 IMG_DIR = "../ABUSdata/datasets/finetune_fix/train_images"
 K_FOLDS = 5
 
 if __name__ == "__main__":
-    # ==========================================
-    # 💡 [新增] 讓總指揮官接收 YAML 設定檔
-    # ==========================================
     parser = argparse.ArgumentParser(description="ABUS 3D K-Fold 自動化產線")
     parser.add_argument("--config", type=str, required=True, help="YAML 設定檔路徑 (例如: configs/finetune/swin_mae_edge.yaml)")
     args = parser.parse_args()
@@ -46,7 +43,8 @@ if __name__ == "__main__":
         json.dump(splits, f, indent=4)
     print("✅ kfold_plan.json 已建立完成！\n")
 
-    total_global_dice = 0.0
+    total_raw_dice = 0.0
+    total_cascade_dice = 0.0
 
     for plan in splits:
         fold_num = plan['fold']
@@ -61,18 +59,16 @@ if __name__ == "__main__":
         # 2. 呼叫測試程式 (💡 新增傳遞 --config 參數)
         print(f"\n⏳ [Fold {fold_num}] 訓練完成，正在進行 Test Set 期末考...")
         result = subprocess.check_output(["python", "evaluate_model.py", "--fold", str(fold_num), "--config", args.config], text=True)
-        
-        # 直接把測試程式的輸出印在畫面上
         print(result)
 
-        # 從測試程式的輸出中擷取這一個 Fold 的分數
         for line in result.split('\n'):
             if "FOLD_TEST_DICE:" in line:
-                score = float(line.split(":")[1].strip())
-                total_global_dice += score
+                total_raw_dice += float(line.split(":")[1].strip())
+            if "FOLD_CASCADE_DICE:" in line:
+                total_cascade_dice += float(line.split(":")[1].strip())
 
-    # 3. 最終結算
-    final_score = total_global_dice / K_FOLDS
-    print(f"\n🏆 ===================================================")
-    print(f"🏆 5-Fold 實驗完全結束！ Global Mean Dice: {final_score:.4f}")
-    print(f"🏆 ===================================================")
+    final_raw = total_raw_dice / K_FOLDS
+    final_cascade = total_cascade_dice / K_FOLDS
+    print(f"\n🏆 最終結算：")
+    print(f"🏆 Global Mean Dice (Raw): {final_raw:.4f}")
+    print(f"🏆 Global Mean Dice (Cascade): {final_cascade:.4f}")

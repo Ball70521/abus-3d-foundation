@@ -50,6 +50,115 @@ class GRN3d(nn.Module):
         Nx = Gx / (Gx.mean(dim=-1, keepdim=True) + 1e-6)
         return self.gamma * (x * Nx) + self.beta + x
 
+# class AdaptiveDeformableDWConv3d(nn.Module):
+#     """
+#     🦠 專為 3D ABUS 設計的自適應形變深度卷積 (純 PyTorch 實作)
+#     利用輕量級網路預測空間偏移，將星芒狀腫瘤邊界拉入剛性卷積核的感受野中。
+#     """
+#     def __init__(self, dim, kernel_size=7):
+#         super().__init__()
+#         # 1. 形變力場預測器：看一眼局部特徵，決定 (x, y, z) 三個維度要怎麼扭曲空間
+#         self.offset_net = nn.Sequential(
+#             nn.Conv3d(dim, dim // 4, kernel_size=3, padding=1, groups=dim//4),
+#             nn.GELU(),
+#             nn.Conv3d(dim // 4, 3, kernel_size=1) # 輸出 3 個通道 (z, y, x) 的偏移量
+#         )
+        
+#         # 💡 [關鍵] 初始化偏移量為 0，確保訓練初期等同於標準剛性卷積，防止梯度爆炸
+#         nn.init.constant_(self.offset_net[-1].weight, 0)
+#         nn.init.constant_(self.offset_net[-1].bias, 0)
+
+#         # 2. 原本的大核深度卷積
+#         self.dwconv = nn.Conv3d(dim, dim, kernel_size=kernel_size, padding=kernel_size//2, groups=dim)
+
+#     def forward(self, x):
+#         B, C, D, H, W = x.shape
+
+#         # 1. 計算空間偏移量 [B, 3, D, H, W]
+#         offsets = self.offset_net(x)
+
+#         # 2. 生成標準 3D 空間網格 [-1, 1]
+#         z_grid, y_grid, x_grid = torch.meshgrid(
+#             torch.linspace(-1, 1, D, device=x.device),
+#             torch.linspace(-1, 1, H, device=x.device),
+#             torch.linspace(-1, 1, W, device=x.device),
+#             indexing='ij'
+#         )
+#         # 組合網格 [D, H, W, 3] -> 擴展至 Batch Size [B, D, H, W, 3]
+#         base_grid = torch.stack([x_grid, y_grid, z_grid], dim=-1).unsqueeze(0).expand(B, -1, -1, -1, -1)
+
+#         # 3. 將偏移量加到標準網格上，產生「扭曲的空間」
+#         offsets = offsets.permute(0, 2, 3, 4, 1) # [B, 3, D, H, W] -> [B, D, H, W, 3]
+        
+#         # 使用 tanh 限制最大偏移量 (例如最多偏移相鄰的 2 個像素)，確保訓練穩定性
+#         deformed_grid = base_grid + torch.tanh(offsets) * (4.0 / max(H, W, D))
+
+#         # 4. 根據變形後的網格重採樣特徵圖 (Grid Sample)
+#         # 模型會自動將腫瘤不規則的邊緣「拉扯」進正確的位置
+#         deformed_x = F.grid_sample(x, deformed_grid, mode='bilinear', padding_mode='border', align_corners=True)
+
+#         # 5. 用標準的 7x7x7 剛性卷積核去處理已經變形的特徵圖
+#         return self.dwconv(deformed_x)
+
+class ModulatedDeformableDWConv3d(nn.Module):
+    """
+    🛡️ 戰略 B：調變自適應形變卷積 (Modulated Adaptive Deformable Conv / DCNv2 Style)
+    預測空間偏移 (Offsets) 的同時，額外預測一個注意力權重 (Modulation Mask)，
+    用來過濾掉抓錯的雜訊特徵。
+    """
+    def __init__(self, dim, kernel_size=7):
+        super().__init__()
+        # 1. 形變力場 + 雜訊過濾預測器：
+        # 💡 [修改點] 輸出通道從 3 變成 4 (z, y, x 偏移量 + 1 個 Mask 權重)
+        self.offset_mask_net = nn.Sequential(
+            nn.Conv3d(dim, dim // 4, kernel_size=3, padding=1, groups=dim//4),
+            nn.GELU(),
+            nn.Conv3d(dim // 4, 4, kernel_size=1) 
+        )
+        
+        # 💡 初始化安全鎖
+        # 權重初始化為 0
+        nn.init.constant_(self.offset_mask_net[-1].weight, 0)
+        # 前 3 個通道 (Offsets) 的 Bias 設為 0
+        nn.init.constant_(self.offset_mask_net[-1].bias[:3], 0)
+        # 第 4 個通道 (Mask) 的 Bias 設為 0 (經過 Sigmoid 後會變成 0.5，讓模型一開始不偏不倚)
+        nn.init.constant_(self.offset_mask_net[-1].bias[3], 0)
+
+        # 2. 原本的大核深度卷積
+        self.dwconv = nn.Conv3d(dim, dim, kernel_size=kernel_size, padding=kernel_size//2, groups=dim)
+
+    def forward(self, x):
+        B, C, D, H, W = x.shape
+
+        # 1. 計算空間偏移量與 Mask 權重 [B, 4, D, H, W]
+        out = self.offset_mask_net(x)
+        offsets = out[:, :3, ...]
+        
+        # 💡 [關鍵新增] 使用 Sigmoid 將第 4 個通道的數值壓到 0 ~ 1 之間
+        mask = torch.sigmoid(out[:, 3:, ...])
+
+        # 2. 生成標準 3D 空間網格 [-1, 1]
+        z_grid, y_grid, x_grid = torch.meshgrid(
+            torch.linspace(-1, 1, D, device=x.device),
+            torch.linspace(-1, 1, H, device=x.device),
+            torch.linspace(-1, 1, W, device=x.device),
+            indexing='ij'
+        )
+        base_grid = torch.stack([x_grid, y_grid, z_grid], dim=-1).unsqueeze(0).expand(B, -1, -1, -1, -1)
+
+        # 3. 空間扭曲
+        offsets = offsets.permute(0, 2, 3, 4, 1) 
+        deformed_grid = base_grid + torch.tanh(offsets) * (4.0 / max(H, W, D))
+
+        # 4. 根據變形後的網格重採樣特徵圖 (Grid Sample)
+        deformed_x = F.grid_sample(x, deformed_grid, mode='bilinear', padding_mode='border', align_corners=True)
+
+        # 5. 🛡️ 雜訊過濾：將抓回來的特徵乘上 Mask 信心權重
+        deformed_x = deformed_x * mask
+
+        # 6. 用標準的剛性卷積核處理過濾後的特徵圖
+        return self.dwconv(deformed_x)
+
 # ==========================================
 # 🧱 核心積木：3D ConvNeXt V2 Block
 # ==========================================
@@ -57,36 +166,25 @@ class GRN3d(nn.Module):
 class ConvNeXtV2Block_3D(nn.Module):
     def __init__(self, dim):
         super().__init__()
-        # 1. 深度卷積 (Depthwise Conv) - 大感受野 7x7x7
-        self.dwconv = nn.Conv3d(dim, dim, kernel_size=7, padding=3, groups=dim)
+        # 🦠 [核心升級] 將原本的 nn.Conv3d 替換為我們的手刻自適應形變卷積
+        self.dwconv = ModulatedDeformableDWConv3d(dim=dim, kernel_size=7)
         self.norm = LayerNorm3d(dim, eps=1e-6, data_format="channels_last")
-        
-        # 2. Inverted Bottleneck (類似 Transformer 的 MLP，先放大 4 倍)
         self.pwconv1 = nn.Linear(dim, 4 * dim)
         self.act = nn.GELU()
-        
-        # 3. 加入 GRN 喚醒特徵
         self.grn = GRN3d(4 * dim)
-        
-        # 4. 壓縮回原始維度
         self.pwconv2 = nn.Linear(4 * dim, dim)
 
     def forward(self, x):
         input = x
-        x = self.dwconv(x)
+        x = self.dwconv(x) # 現在這個會自動扭曲空間來抓取腫瘤邊界！
         
-        # CNN (B, C, D, H, W) 轉為 Transformer 風格 (B, D, H, W, C) 進行 Pointwise 運算
         x = x.permute(0, 2, 3, 4, 1)
         x = self.norm(x)
         x = self.pwconv1(x)
         x = self.act(x)
         x = self.grn(x)
         x = self.pwconv2(x)
-        
-        # 轉回 CNN 風格 (B, C, D, H, W)
         x = x.permute(0, 4, 1, 2, 3)
-        
-        # Residual Connection
         x = input + x
         return x
 

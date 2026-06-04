@@ -1,0 +1,40 @@
+# ==========================================
+# 🔬 實驗識別 (Experiment Tracking)
+# ==========================================
+project_name: "ABUS_3D_Classification"
+run_name: "Cls_FM_ConvNeXt_SwinJEPA"
+tags: ["Classification", "ConvNeXt_V2", "Foundation_Model", "Finetune"]
+
+# ==========================================
+# 🧠 模型與權重設定 (Model & Weights)
+# ==========================================
+model_name: "ConvNeXt_V2_Classifier" 
+
+# 💡 終極武器裝載：指向我們剛剛精心萃取出來的「上帝之腦 (學生純淨版)」
+# pretrained_path: "weights/FM_ConvNeXt_Student_Pretrain_ConvNeXt_SwinJEPA_Alignment.pth" 
+pretrained_path: "weights/FM_Phase2_AlignOnly_DeformBase_best.pth"
+
+# 💡 戰術選擇：微調模式 (Finetuning)
+# False 代表「解凍」大腦。讓這顆強大的 Foundation Model 用極小的學習率一起適應分類任務！
+freeze_encoder: False 
+
+# ==========================================
+# 🏋️ 訓練超參數 (Hyperparameters)
+# ==========================================
+crop_size: [64, 64, 64]
+epochs: 100
+batch_size: 16             # 💡 分類任務拔掉了笨重的 3D Decoder，只有單一大腦，可以大膽開到 16 甚至 32
+pos_ratio: 0.5             # 確保每個 Batch 裡正負樣本 (惡性/良性) 比例均衡
+
+# 💡 差分學習率 (Differential Learning Rate)
+# Encoder (舊大腦)：慢慢回憶，不破壞預訓練的知識結構
+learning_rate_encoder: 1.0e-5  
+# Head (新器官)：快速學習，適應全新的 0/1 分類任務
+learning_rate_head: 5.0e-4     
+
+# ==========================================
+# 📁 資料與存檔路徑 (Data Paths)
+# ==========================================
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+k_fold_plan: "kfold_plan.json"

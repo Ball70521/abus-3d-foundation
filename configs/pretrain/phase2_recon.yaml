@@ -1,0 +1,49 @@
+# ==========================================
+# 🔬 實驗識別 (Experiment Tracking)
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Phase2_ReconOnly"
+tags: ["ConvNeXt_V2", "Ablation", "Phase2_Recon", "Foundation_Model"]
+
+# ==========================================
+# 🧠 模型架構與「繼承」設定
+# ==========================================
+model_name: "ConvNeXt_Dual_Foundation" 
+crop_size: [64, 64, 64]
+img_size: [64, 64, 64]
+in_chans: 1
+
+cnn_dims: [96, 192, 384, 768]
+jepa_embed_dim: 48
+
+# 💡 [戰略核心] 載入 Phase 1 (純語意) 訓練好的上帝之腦！
+# 請確認這個路徑指向你跑出 0.978 AUROC 的那個預訓練權重
+pretrained_path: "weights/FM_ConvNeXt_Student_Pretrain_ConvNeXt_SwinJEPA_Alignment.pth"
+
+# ==========================================
+# 🏴‍☠️ 任務權重切換 (Ablation Control)
+# ==========================================
+mask_ratio: 0.60
+# 💡 關閉 JEPA 對齊與防坍塌 (因為我們現在只練畫圖，不練心法了)
+lambda_align: 0.0     
+lambda_sigreg: 0.0    
+# 💡 火力全開：100% 專注於像素級重建
+lambda_recon: 1.0     
+
+# ==========================================
+# 🏋️ 訓練超參數 (Hyperparameters)
+# ==========================================
+epochs: 200            # 💡 因為大腦已經有底子了，不需要跑到 400，200 回合足夠喚醒淺層邊界
+warmup_epochs: 20      
+batch_size: 4          # 裝了 Decoder 會吃 VRAM，維持 4
+accumulation_steps: 4  # 有效 Batch Size = 16
+
+# 💡 學習率微調：因為是 Phase 2，我們不希望破壞原本的深層記憶，所以 LR 開小一點
+learning_rate: 1.0e-4  
+weight_decay: 0.05
+
+# ==========================================
+# 📁 資料與存檔路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/FM_Phase2_ReconOnly_best.pth"

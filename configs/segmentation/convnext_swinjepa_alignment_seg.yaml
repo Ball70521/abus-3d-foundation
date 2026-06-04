@@ -1,0 +1,43 @@
+# ==========================================
+# 🔬 實驗識別 (Experiment Tracking)
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Seg_Phase2_ReconOnly"
+tags: ["Segmentation", "ConvNeXt_V2", "UNETR", "Foundation_Model"]
+save_tag: "FM_Finetune"
+
+# ==========================================
+# 🧠 模型與權重設定
+# ==========================================
+model_name: "ConvNeXt_UNETR"
+
+# 💡 指向我們那顆考了 0.9780 AUROC 的天才大腦
+# pretrained_path: "weights/FM_ConvNeXt_Student_Pretrain_DualCore_Foundation.pth"
+pretrained_path: "weights/FM_Phase2_AlignOnly_DeformBase_best.pth"
+
+# ==========================================
+# 🏋️ 訓練超參數 (Hyperparameters)
+# ==========================================
+crop_size: [64, 64, 64]
+epochs: 150
+batch_size: 4              # 💡 分割模型加上 UNETR Decoder 後非常吃 VRAM，建議先從 4 開始
+accumulation_steps: 4      # 梯度累積，確保有效 Batch Size = 16
+pos_ratio: 0.5             # 確保有 50% 的機率抓到有腫瘤的區域
+
+# ==========================================
+# ⚖️ 差異化學習率 (核心戰術)
+# ==========================================
+# Encoder (舊大腦)：已經看懂超音波，只需要微調適應邊界
+learning_rate_encoder: 2.0e-5  
+# Decoder (新器官)：完全是隨機亂碼，需要大力學習如何還原 3D 像素
+learning_rate_decoder: 3.0e-4  
+weight_decay: 1.0e-4
+
+# ==========================================
+# 📁 資料與存檔路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+k_fold_plan: "kfold_plan.json"
+
+cls_run_name: "Cls_FM_ConvNeXt_SwinJEPA"

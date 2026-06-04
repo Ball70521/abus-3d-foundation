@@ -1,0 +1,42 @@
+# ==========================================
+# 🔬 實驗識別 (Experiment Tracking)
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_ConvNeXt_SwinJEPA_Alignment"
+tags: ["ConvNeXt_V2", "Swin_JEPA", "Foundation_Model", "Cross_Arch_Align"]
+
+# ==========================================
+# 🧠 雙核模型架構設定 (Architecture Options)
+# ==========================================
+model_name: "ConvNeXt_SwinJEPA_Alignment"  # 💡 必須與 main_pretrain.py 裡的判斷式完全一致
+crop_size: [64, 64, 64]                    # 資料集裁切大小
+img_size: [64, 64, 64]                     # 模型內部初始化尺寸
+in_chans: 1
+
+# 雙大腦專屬維度設定
+cnn_dims: [96, 192, 384, 768]              # 👦 Student (ConvNeXt-V2) 的通道深度
+jepa_embed_dim: 48                         # 🧑‍🏫 Teacher (Swin-JEPA) 的基礎維度 (最深層為 48*8=384)
+
+# ==========================================
+# 🏴‍☠️ 非對稱遮蔽與損失策略 (Asymmetric & Loss)
+# ==========================================
+mask_ratio: 0.60                           # 💡 Student 視角的挖空比例 (推薦 0.60 ~ 0.75，逼迫學生極限求生)
+lambda_sigreg: 0.5                         # 💡 核心防護網：SIGReg 防特徵坍塌 Loss 的權重
+
+# ==========================================
+# 🏋️ 訓練超參數 (Hyperparameters)
+# ==========================================
+epochs: 400                                # 大模型預訓練需要較長的週期來讓特徵收斂
+warmup_epochs: 40                          # 緩慢熱身，防止 SSL 初期特徵空間直接崩潰
+batch_size: 8                              # 💡 拔掉 Decoder 且有兩張 48GB 顯卡，可提升至 8
+accumulation_steps: 2                      # 確保有效 Batch Size = 16 (8 * 2 = 16)
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+# ==========================================
+# 📁 資料與存檔路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"                 # 你的 1800+ 原始 3D 影像金礦
+save_path: "weights/FM_ConvNeXt_SwinJEPA_best_full.pth"      # 完整雙核戰艦的暫存路徑
+# 💡 註：在我們剛改好的 main_pretrain 中，還會自動生成純萃取學生的 FM_ConvNeXt_Student_xxx.pth

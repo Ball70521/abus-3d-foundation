@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from model_swin_encoder import ABUS_3D_SwinEncoder
+from models.model_swin_encoder import ABUS_3D_SwinEncoder
 
 # ==========================================
 # 📐 論文 Algorithm 1: SIGReg 數學核心

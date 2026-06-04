@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from model_encoder import ABUS_3D_Encoder  # 💡 確保你有這個檔案
+from models.model_encoder import ABUS_3D_Encoder
 
 # ==========================================
 # 🧠 MAE Decoder (還原 Patch 像素)

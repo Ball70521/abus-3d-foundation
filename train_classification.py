@@ -49,23 +49,53 @@ def build_classifier(config, device):
     if config.model_name == "Swin_Classifier":
         model = ABUS_3D_SwinClassifier(img_size=img_size_tuple)
     elif config.model_name == "ConvNeXt_V2_Classifier":
+        # 💡 確認這裡的 embed_dim 與你預訓練時的設定 (通常是 96) 一致
         model = ConvNeXtV2_Classifier(in_chans=1, embed_dim=96, num_classes=1)
     else:
         raise ValueError(f"❌ 找不到指定的分類模型架構: {config.model_name}")
 
+    # ==========================================
+    # 🧠 上帝之腦 (Foundation Model) 載入模組
+    # ==========================================
     if config.get("pretrained_path") and os.path.exists(config.pretrained_path):
-        print(f"🧠 正在解析上帝之腦: {config.pretrained_path}")
+        print(f"🧠 正在解析上帝之腦 (預訓練權重): {config.pretrained_path}")
         checkpoint = torch.load(config.pretrained_path, map_location='cpu')
         
         clean_weights = {}
         for k, v in checkpoint.items():
-            if 'encoder' in k and not any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head']):
-                raw_key = k.replace("encoder.", "") if k.startswith("encoder.") else k
-                clean_weights[raw_key] = v
+            # 1. 濾掉所有不屬於 Encoder 的預訓練雜質
+            # (排除預訓練時的 bridge, predictor, jepa 老師等)
+            if any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head', 'bridge', 'predictor', 'teacher']):
+                continue
                 
+            # 2. 智慧抹除前綴 (Smart Prefix Stripping)
+            # 處理各種可能的前綴，只留下純淨的層名稱 (例如 stages.0.0.dwconv.weight)
+            raw_key = k
+            if raw_key.startswith("student_encoder."):
+                raw_key = raw_key.replace("student_encoder.", "")
+            elif raw_key.startswith("encoder."):
+                raw_key = raw_key.replace("encoder.", "")
+            elif raw_key.startswith("module."): # 預防 DDP 殘留
+                raw_key = raw_key.replace("module.", "")
+                
+            clean_weights[raw_key] = v
+                
+        # 3. 嚴格模式關閉 (strict=False)，允許不載入 mask_token
         missing, unexpected = model.encoder.load_state_dict(clean_weights, strict=False)
         print(f"✅ Encoder 知識灌輸完成！")
+        
+        # 💡 [關鍵監控] 印出資訊，讓你肉眼確認沒有漏掉重要的神經層
+        if missing:
+            # mask_token 找不到是正常的，因為分類任務不需要它
+            filtered_missing = [m for m in missing if 'mask_token' not in m]
+            if filtered_missing:
+                print(f"⚠️ [注意] 缺少的權重: {filtered_missing}")
+        if unexpected:
+            print(f"⚠️ [注意] 多出的權重被忽略: {unexpected}")
 
+    # ==========================================
+    # ❄️ 凍結模式 (Linear Probing)
+    # ==========================================
     if config.get("freeze_encoder", False):
         print("❄️ [Linear Probing 模式] 已凍結 Encoder 權重，專注訓練分類頭！")
         for param in model.encoder.parameters():

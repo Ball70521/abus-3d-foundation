@@ -14,12 +14,14 @@ import random
 from scipy.ndimage import gaussian_filter
 
 # 💡 [預先載入你的模型庫]
-from model_swin_simmim import ABUS_3D_Swin_SimMIM
-from model_swin_mae import ABUS_3D_SwinMAE
-from model_mae import ABUS_3D_ViT_MAE
-from model_swin_lejepa import ABUS_3D_Swin_LeJEPA
-from model_convnext_v2_3d import ConvNeXtV2_SimMIM_DAE
-from model_convnext_v2_3d import ConvNeXtV2_DualObjective_Pretrainer
+from models.model_swin_simmim import ABUS_3D_Swin_SimMIM
+from models.model_swin_mae import ABUS_3D_SwinMAE
+from models.model_mae import ABUS_3D_ViT_MAE
+from models.model_swin_lejepa import ABUS_3D_Swin_LeJEPA
+from models.model_convnext_v2_3d import ConvNeXtV2_SimMIM_DAE
+from models.model_convnext_v2_3d import ConvNeXtV2_DualObjective_Pretrainer
+from models.model_convnext_v2_lejepa import ConvNeXt_SwinJEPA_Alignment
+from models.model_dual_foundation import ConvNeXt_Dual_Foundation
 
 # ==========================================
 # 🏭 預訓練模型兵工廠 (Factory Pattern)
@@ -27,7 +29,7 @@ from model_convnext_v2_3d import ConvNeXtV2_DualObjective_Pretrainer
 def build_pretrain_model(config, device):
     model_name = config.model_name
     img_size = tuple(config.crop_size)
-    patch_size = tuple(config.patch_size)
+    patch_size = tuple(config.get("patch_size", [4, 4, 4]))
     
     print(f"🏭 預訓練兵工廠啟動，正在組裝: {model_name}...")
     
@@ -55,6 +57,20 @@ def build_pretrain_model(config, device):
             img_size=tuple(config.img_size),
             in_chans=config.in_chans,
             embed_dim=config.embed_dim
+        )
+    elif config.model_name == "ConvNeXt_SwinJEPA_Alignment":
+        model = ConvNeXt_SwinJEPA_Alignment(
+            img_size=tuple(config.img_size),
+            in_chans=config.in_chans,
+            cnn_dims=config.get("cnn_dims", [96, 192, 384, 768]),
+            jepa_embed_dim=config.get("jepa_embed_dim", 48)
+        )
+    elif config.model_name == "ConvNeXt_Dual_Foundation":
+        model = ConvNeXt_Dual_Foundation(
+            img_size=tuple(config.img_size),
+            in_chans=config.in_chans,
+            cnn_dims=config.get("cnn_dims", [96, 192, 384, 768]),
+            jepa_embed_dim=config.get("jepa_embed_dim", 48)
         )
     elif model_name == "STUNet_DAE":
         raise NotImplementedError("STU-Net 預訓練尚未實作")
@@ -149,7 +165,11 @@ if __name__ == "__main__":
     IMG_DIR = config.get("img_dir", "../ABUSdata/datasets/pretrain_fix")
     crop_size_tuple = tuple(config.crop_size)
     
-    dataset = ABUS_Unlabeled_Dataset(img_dir=IMG_DIR, crop_size=crop_size_tuple, use_dae=(config.dae_weight > 0))
+    dataset = ABUS_Unlabeled_Dataset(
+        img_dir=IMG_DIR, 
+        crop_size=crop_size_tuple, 
+        use_dae=(config.get("dae_weight", 0.0) > 0)
+    )
     dataloader = DataLoader(dataset, batch_size=config.batch_size, shuffle=True, num_workers=8, pin_memory=True, drop_last=True)
 
     model = build_pretrain_model(config, device)
@@ -255,6 +275,45 @@ if __name__ == "__main__":
                 
                 # 5. 總和 Loss (使用 config.feature_weight 控制兩者的比例)
                 loss = loss_pixel + config.get("feature_weight", 1.0) * loss_feature
+            elif config.model_name == "ConvNeXt_SwinJEPA_Alignment":
+                global_step += 1
+                
+                loss, align_loss, sigreg_loss = model(
+                    batch_noisy, 
+                    batch_clean, 
+                    global_step=global_step, 
+                    mask_ratio=config.mask_ratio,
+                    lambda_sigreg=config.get("lambda_sigreg", 0.5)
+                )
+                
+                loss = loss.mean()
+                align_loss = align_loss.mean()
+                sigreg_loss = sigreg_loss.mean()
+                
+                wandb.log({
+                    "Loss/Align (Teacher-Student)": align_loss.item(),
+                    "Loss/SIGReg (Anti-Collapse)": sigreg_loss.item(),
+                }, commit=False) # commit=False 讓它跟後面的 epoch 數據合併成同一筆
+            elif config.model_name == "ConvNeXt_Dual_Foundation":
+                global_step += 1
+                # 因為可能被 DataParallel 包裝，回傳的是 Tensor，我們要用 .mean() 把雙卡的 Loss 合併
+                total_loss, align_loss, sigreg_loss, recon_loss = model(
+                    batch_noisy, 
+                    batch_clean, 
+                    global_step=global_step, 
+                    mask_ratio=config.mask_ratio,
+                    lambda_align=config.get("lambda_align", 1.0),
+                    lambda_sigreg=config.get("lambda_sigreg", 0.5),
+                    lambda_recon=config.get("lambda_recon", 1.0)
+                )
+                loss = total_loss.mean()
+                
+                # 獨立監控三種 Loss 的拔河狀態
+                wandb.log({
+                    "Loss/Align (Teacher-Student)": align_loss.mean().item(),
+                    "Loss/SIGReg (Anti-Collapse)": sigreg_loss.mean().item(),
+                    "Loss/Recon (Pixel DAE)": recon_loss.mean().item(),
+                }, commit=False)
             elif config.model_name == "STUNet_DAE":
                 pass
             # ---------------------------------
@@ -298,9 +357,15 @@ if __name__ == "__main__":
             best_loss = avg_loss
             best_path = config.get("save_path", os.path.join("weights", f"pretrain_{config.run_name}_best.pth"))
             
-            # 💡 [極簡存檔] 所有模型一視同仁，統一存檔！不再需要分什麼 Teacher 了。
+            # 存下完整的 Checkpoint (用來日後恢復訓練)
             model_to_save = model.module if isinstance(model, nn.DataParallel) else model
             torch.save(model_to_save.state_dict(), best_path)
+            
+            if config.model_name in ["ConvNeXt_SwinJEPA_Alignment", "ConvNeXt_Dual_Foundation"]:
+                student_only_path = os.path.join("weights", f"FM_ConvNeXt_Student_{config.run_name}.pth")
+                student_weights = model_to_save.student_encoder.state_dict()
+                torch.save(student_weights, student_only_path)
+                print(f"🌟 已成功萃取 Foundation Model 學生權重至: {student_only_path}")
 
             print(f"🎉 發現更低的 Loss，已更新最佳權重至 {best_path}")
 

@@ -62,20 +62,51 @@ if __name__ == "__main__":
 
     with open(args.config, "r") as f: yaml_config = yaml.safe_load(f)
 
-    # 💡 載入分割模型
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    # ==========================================
+    # 🧠 1. 載入神級分割模型 (Segmenter)
+    # ==========================================
     encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
     segmenter = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2).to(device)
     
     seg_weight = f"weights/abus_3d_convnext_unetr_best_fold{args.fold}_{yaml_config['save_tag']}.pth"
-    segmenter.load_state_dict(torch.load(seg_weight, map_location=device))
-
-    # 💡 載入分類海關 (使用同個 Fold 的最佳權重)
+    print(f"📥 載入分割權重: {seg_weight}")
+    
+    # 1. 先把權重讀進記憶體 (字典格式)
+    state_dict = torch.load(seg_weight, map_location=device)
+    
+    # 2. 💡 [關鍵修復] 攔截並替換舊版的變數名稱
+    new_state_dict = {}
+    for k, v in state_dict.items():
+        # 如果發現舊名字 offset_net，就替換成新名字 offset_mask_net
+        if "offset_net" in k and "offset_mask_net" not in k:
+            new_key = k.replace("offset_net", "offset_mask_net")
+            new_state_dict[new_key] = v
+        else:
+            new_state_dict[k] = v
+            
+    # 3. 載入修正後的權重字典
+    segmenter.load_state_dict(new_state_dict, strict=True)
+    # ==========================================
+    # 🛂 2. 載入神級分類海關 (Classifier)
+    # ==========================================
     classifier = ConvNeXtV2_Classifier(in_chans=1, embed_dim=96, num_classes=1).to(device)
-    cls_weight = f"weights/abus_3d_convnext_v2_classifier_best_fold{args.fold}_Cls_ConvNeXt_ModDeform_LinearProbing.pth"
+    
+    # 💡 [關鍵修正]：從 YAML 動態讀取分類海關的 run_name，如果沒寫，預設使用我們最強的這顆
+    cls_run_name = yaml_config.get("cls_run_name", "Cls_FM_ConvNeXt_SwinJEPA")
+    cls_weight = f"weights/abus_3d_convnext_v2_classifier_best_fold{args.fold}_{cls_run_name}.pth"
+    print(f"📥 載入海關權重: {cls_weight}")
+    
+    if not os.path.exists(cls_weight):
+        raise FileNotFoundError(f"❌ 找不到海關權重: {cls_weight}，請確認是否已完成該 Fold 的分類訓練！")
+        
     classifier.load_state_dict(torch.load(cls_weight, map_location=device))
+    classifier.eval() # 💡 確保海關處於推論模式
 
-    # 讀取測試名單
+    # ==========================================
+    # 🚀 3. 啟動推論與審查
+    # ==========================================
     with open(yaml_config.get("k_fold_plan", "kfold_plan.json"), "r") as f: plans = json.load(f)
     test_files = next(p for p in plans if p["fold"] == args.fold)["test"]
 
@@ -93,13 +124,13 @@ if __name__ == "__main__":
         # 2. 原始分數
         raw_dices.append(calc_dice_numpy(pred_raw, gt))
         
-        # 3. 級聯審查
+        # 3. 級聯審查 (Cascade Filter)
         pred_cascade = filter_false_positives_with_classifier(
             img_numpy=img, 
             pred_mask=pred_raw, 
             classifier_model=classifier, 
             device=device, 
-            threshold=0.3,
+            threshold=0.3, # 💡 0.9780 的海關非常敏銳，0.3 的門檻通常很合適
             gt_mask=gt
         )
         cascade_dices.append(calc_dice_numpy(pred_cascade, gt))

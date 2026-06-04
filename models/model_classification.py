@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from model_swin_encoder import ABUS_3D_SwinEncoder
+from models.model_swin_encoder import ABUS_3D_SwinEncoder
 
 class ABUS_3D_SwinClassifier(nn.Module):
     def __init__(self, img_size=(64, 64, 64), embed_dim=48, num_classes=1):

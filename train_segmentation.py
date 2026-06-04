@@ -22,59 +22,58 @@ def build_segmentation_model(model_name, img_size, pretrained_path=None, device=
     print(f"🏭 分割兵工廠啟動，正在組裝: {model_name}...")
     
     if model_name == "Swin_UNETR":
-        # 1. 先獨立把空的大腦 (Encoder) 建立出來
         encoder = ABUS_3D_SwinEncoder(img_size=img_size)
-        
-        # 💡 [安全載入機制]：在把大腦裝進 UNETR 之前，我們先把知識灌進去！
         if pretrained_path and os.path.exists(pretrained_path):
             print(f"🧠 [{model_name}] 正在解析上帝之腦: {pretrained_path}")
             checkpoint = torch.load(pretrained_path, map_location='cpu')
-            
             clean_encoder_weights = {}
             for k, v in checkpoint.items():
-                # 剔除 LeJEPA / MAE 專屬的預訓練殘留物
                 if any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head']):
                     continue
-                
-                # 脫去外衣：把 'encoder.patch_embed...' 變成乾淨的 'patch_embed...'
                 raw_key = k.replace("encoder.", "") if k.startswith("encoder.") else k
                 clean_encoder_weights[raw_key] = v
-                
-            # 直接對準純粹的 encoder 物件進行載入！這樣絕對不會對錯位！
             missing, unexpected = encoder.load_state_dict(clean_encoder_weights, strict=False)
-            
             print(f"✅ [{model_name}] Encoder 知識灌輸完成！")
-            if missing:
-                print(f"   ⚠️ 缺少的權重 (Missing): {len(missing)} 個 (通常是絕對位置編碼等)")
-            if unexpected:
-                print(f"   ⚠️ 多餘的權重 (Unexpected): {len(unexpected)} 個")
-
-        # 2. 把已經充滿知識的 Encoder，裝進下游的 U-Net 身體裡
         model = ABUS_Swin_UNETR(encoder=encoder)
             
     elif model_name == "ViT_UNETR":
         model = ABUS_ViT_UNETR(img_size=img_size, patch_size=(4, 4, 4))
-        # (ViT 的安全載入邏輯可以依樣畫葫蘆，這邊先保持原樣)
+        
     elif model_name == "ConvNeXt_UNETR":
-        # 1. 建立空的大腦 (Encoder) - 使用 Tiny 等級的維度 [96, 192, 384, 768]
+        # 1. 建立空的大腦 (Encoder)
         encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
         
-        # 💡 [安全載入機制]：邏輯與 Swin 完全相同，直接沿用你寫好的過濾器
+        # 💡 [終極安全載入機制]：支援 Foundation Model 的無縫接軌
         if pretrained_path and os.path.exists(pretrained_path):
             print(f"🧠 [{model_name}] 正在解析上帝之腦: {pretrained_path}")
             checkpoint = torch.load(pretrained_path, map_location='cpu')
             
             clean_encoder_weights = {}
             for k, v in checkpoint.items():
-                if any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head']):
+                # 過濾掉預訓練大腦的雜質
+                if any(noise in k for noise in ['mask_token', 'sigreg', 'decoder', 'head', 'bridge', 'predictor', 'teacher']):
                     continue
-                raw_key = k.replace("encoder.", "") if k.startswith("encoder.") else k
+                
+                # 智慧抹除前綴
+                raw_key = k
+                if raw_key.startswith("student_encoder."): raw_key = raw_key.replace("student_encoder.", "")
+                elif raw_key.startswith("encoder."): raw_key = raw_key.replace("encoder.", "")
+                elif raw_key.startswith("module."): raw_key = raw_key.replace("module.", "")
+                
                 clean_encoder_weights[raw_key] = v
                 
-            encoder.load_state_dict(clean_encoder_weights, strict=False)
+            # 灌輸知識並嚴格監控
+            missing, unexpected = encoder.load_state_dict(clean_encoder_weights, strict=False)
             print(f"✅ [{model_name}] Encoder 知識灌輸完成！")
+            
+            # 💡 [關鍵監控] 確認沒有漏掉重要卷積層
+            filtered_missing = [m for m in missing if 'mask_token' not in m]
+            if filtered_missing:
+                print(f"   ⚠️ [注意] 缺少的權重 (Missing): {filtered_missing}")
+            if unexpected:
+                print(f"   ⚠️ [注意] 多出的權重 (Unexpected): {unexpected}")
 
-        # 2. 裝入 U-Net 身體
+        # 2. 裝入 U-Net 身體 (加上龐大的 Decoder)
         model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
     else:
         raise ValueError(f"❌ 找不到指定的分割模型: {model_name}")

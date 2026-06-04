@@ -1,0 +1,27 @@
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_DualCore_Foundation"
+tags: ["ConvNeXt_V2", "Dual_Objective", "JEPA_DAE", "Foundation_Model"]
+
+model_name: "ConvNeXt_Dual_Foundation" 
+crop_size: [64, 64, 64]
+img_size: [64, 64, 64]
+in_chans: 1
+
+cnn_dims: [96, 192, 384, 768]
+jepa_embed_dim: 48
+
+# 🏴‍☠️ 雙目標任務權重
+mask_ratio: 0.60
+lambda_sigreg: 0.5
+lambda_recon: 1.0    # 💡 關鍵變數：1.0 是一個好的起點，讓 L1 Loss (重建) 與 Cosine Loss (對齊) 互相抗衡
+
+epochs: 400
+warmup_epochs: 40
+batch_size: 4        # 💡 因為裝了 Decoder，先降到 4 確保不會 OOM
+accumulation_steps: 4 # 確保有效 Batch Size = 16
+
+learning_rate: 2.0e-4
+weight_decay: 0.05
+
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/FM_DualCore_best_full.pth"

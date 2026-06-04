@@ -1,0 +1,46 @@
+# ==========================================
+# 🔬 實驗識別 (Experiment Tracking)
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_Phase2_AlignOnly_DeformBase" # 💡 加上 DeformBase 標記
+tags: ["ConvNeXt_V2", "Deformable", "Ablation", "Phase2_Align"]
+
+# ==========================================
+# 🧠 模型架構與「繼承」設定
+# ==========================================
+model_name: "ConvNeXt_Dual_Foundation" 
+crop_size: [64, 64, 64]
+img_size: [64, 64, 64]
+in_chans: 1
+
+cnn_dims: [96, 192, 384, 768]
+jepa_embed_dim: 48
+
+# 💡 [戰略核心] 載入最強的空間變形大腦！
+pretrained_path: "weights/pretrain_ConvNeXt_Modulated_Deform_best.pth"
+
+# ==========================================
+# 🏴‍☠️ 任務權重切換 (Ablation Control)
+# ==========================================
+mask_ratio: 0.60
+
+# 💡 火力全開：100% 專注於 JEPA 對齊
+lambda_align: 1.0     
+lambda_sigreg: 0.5    
+
+# 💡 關閉重建：放下變形手術刀，專心聽老師講課
+lambda_recon: 0.0     
+
+# ==========================================
+# 🏋️ 訓練超參數 (Hyperparameters)
+# ==========================================
+epochs: 200            
+warmup_epochs: 20      
+batch_size: 4          
+accumulation_steps: 4  
+
+learning_rate: 1.0e-4  
+weight_decay: 0.05
+
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/FM_Phase2_AlignOnly_DeformBase_best.pth"

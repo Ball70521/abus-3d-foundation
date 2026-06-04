@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from model_encoder import ABUS_3D_Encoder
+from models.model_encoder import ABUS_3D_Encoder
 
 class ABUS_ViT_UNETR(nn.Module):
     def __init__(self, img_size=(64, 64, 64), patch_size=(4, 4, 4), in_chans=1, num_classes=1, embed_dim=768):

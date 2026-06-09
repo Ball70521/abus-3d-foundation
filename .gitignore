@@ -18,6 +18,7 @@ __pycache__/
 .ipynb_checkpoints/
 visualization/
 datasets/
+mamba/
 
 # 4. 忽略 VSCode 等編輯器的暫存
 .vscode/

@@ -1,0 +1,38 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_ConvNeXt_Mamba_UNETR"
+tags: ["ConvNeXt_Mamba", "Finetune", "Hybrid", "UNETR", "SimMIM"]
+save_tag: "ConvNeXt_Mamba_UNETR_64_Finetune"
+
+# ==========================================
+# 模型架構與預訓練權重
+# ==========================================
+model_name: "ConvNeXt_Mamba_UNETR"       # 💡 註冊進 train_segmentation.py 的分支名稱
+# 💡 指向我們剛剛熱騰騰萃取出來的 Mamba 學生大腦權重
+pretrained_path: "weights/FM_ConvNeXt_Student_Pretrain_ConvNeXt_Mamba_SimMIM_DAE.pth" 
+
+# ==========================================
+# 超參數 (Hyperparameters) - 嚴格對齊
+# ==========================================
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4                         # 💡 保持與基準線一致，以利進行消融對齊
+accumulation_steps: 4                 # 💡 有效 Batch Size = 16
+
+# 💡 分層學習率：用更小的學習率保護 Mamba Encoder 學到的全局大局觀
+learning_rate_encoder: 5.0e-5
+learning_rate_decoder: 3.0e-4
+weight_decay: 1.0e-4
+
+# ==========================================
+# 資料路徑
+# ==========================================
+k_fold_plan: "kfold_plan.json"        # 💡 嚴格吃你原本的 5-Fold 計畫
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+
+cls_save_tag: "Cls_ConvNeXt_ModDeform_LinearProbing"

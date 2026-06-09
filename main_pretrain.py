@@ -1,4 +1,5 @@
 import os
+os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3" 
 import argparse
 import yaml
 import torch
@@ -13,7 +14,6 @@ import math
 import random
 from scipy.ndimage import gaussian_filter
 
-# 💡 [預先載入你的模型庫]
 from models.model_swin_simmim import ABUS_3D_Swin_SimMIM
 from models.model_swin_mae import ABUS_3D_SwinMAE
 from models.model_mae import ABUS_3D_ViT_MAE
@@ -22,7 +22,7 @@ from models.model_convnext_v2_3d import ConvNeXtV2_SimMIM_DAE
 from models.model_convnext_v2_3d import ConvNeXtV2_DualObjective_Pretrainer
 from models.model_convnext_v2_lejepa import ConvNeXt_SwinJEPA_Alignment
 from models.model_dual_foundation import ConvNeXt_Dual_Foundation
-
+from models.model_convnext_mamba_3d import ConvNeXt_Mamba_3D_Encoder, ConvNeXtMamba_SimMIM_Wrapper
 # ==========================================
 # 🏭 預訓練模型兵工廠 (Factory Pattern)
 # ==========================================
@@ -72,6 +72,9 @@ def build_pretrain_model(config, device):
             cnn_dims=config.get("cnn_dims", [96, 192, 384, 768]),
             jepa_embed_dim=config.get("jepa_embed_dim", 48)
         )
+    elif config.model_name == "ConvNeXt_Mamba_SimMIM":
+        encoder = ConvNeXt_Mamba_3D_Encoder(depths=[3, 3, 9, 3], dims=[96, 192, 384, 768])
+        model = ConvNeXtMamba_SimMIM_Wrapper(encoder, in_chans=config.in_chans, embed_dim=768)
     elif model_name == "STUNet_DAE":
         raise NotImplementedError("STU-Net 預訓練尚未實作")
         
@@ -159,7 +162,7 @@ if __name__ == "__main__":
     )
     config = wandb.config
     
-    os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3" 
+    
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     IMG_DIR = config.get("img_dir", "../ABUSdata/datasets/pretrain_fix")
@@ -314,6 +317,24 @@ if __name__ == "__main__":
                     "Loss/SIGReg (Anti-Collapse)": sigreg_loss.mean().item(),
                     "Loss/Recon (Pixel DAE)": recon_loss.mean().item(),
                 }, commit=False)
+            elif config.model_name == "ConvNeXt_Mamba_SimMIM":
+                # 💡 1. 動態生成 3D Mask (對應 Stem 降維 4 倍後的 16x16x16 空間)
+                B, _, D, H, W = batch_noisy.shape
+                fD, fH, fW = D // 4, H // 4, W // 4
+                num_patches = fD * fH * fW
+                num_mask = int(num_patches * config.mask_ratio)
+                
+                mask = torch.zeros(B, num_patches, device=device, dtype=torch.bool)
+                for i in range(B):
+                    idx = torch.randperm(num_patches)[:num_mask]
+                    mask[i, idx] = True
+                mask_grid = mask.view(B, fD, fH, fW)
+                
+                # 💡 2. Mamba 前向傳播與重建
+                pred_imgs = model(batch_noisy, mask=mask_grid)
+                
+                # 💡 3. 計算 L1 重建 Loss (對抗髒圖雜訊)
+                loss = F.l1_loss(pred_imgs, batch_clean)
             elif config.model_name == "STUNet_DAE":
                 pass
             # ---------------------------------
@@ -361,9 +382,15 @@ if __name__ == "__main__":
             model_to_save = model.module if isinstance(model, nn.DataParallel) else model
             torch.save(model_to_save.state_dict(), best_path)
             
-            if config.model_name in ["ConvNeXt_SwinJEPA_Alignment", "ConvNeXt_Dual_Foundation"]:
+            if config.model_name in ["ConvNeXt_SwinJEPA_Alignment", "ConvNeXt_Dual_Foundation", "ConvNeXt_Mamba_SimMIM"]:
                 student_only_path = os.path.join("weights", f"FM_ConvNeXt_Student_{config.run_name}.pth")
-                student_weights = model_to_save.student_encoder.state_dict()
+                
+                # 判斷要抽取的對象名稱 (因為 Mamba Wrapper 叫 encoder，DualObj 叫 student_encoder)
+                if hasattr(model_to_save, "student_encoder"):
+                    student_weights = model_to_save.student_encoder.state_dict()
+                else:
+                    student_weights = model_to_save.encoder.state_dict()
+                    
                 torch.save(student_weights, student_only_path)
                 print(f"🌟 已成功萃取 Foundation Model 學生權重至: {student_only_path}")
 

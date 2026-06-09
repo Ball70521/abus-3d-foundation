@@ -1,0 +1,43 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_ConvNeXt_Mamba_SimMIM_DAE"
+tags: ["ConvNeXt_Mamba", "Pretrain", "Hybrid", "SimMIM", "DAE"]
+
+# ==========================================
+# 模型架構設定
+# ==========================================
+model_name: "ConvNeXt_Mamba_SimMIM"  # 💡 嚴格對應 main_pretrain.py 裡的兵工廠分支
+crop_size: [64, 64, 64]
+patch_size: [4, 4, 4]
+img_size: [64, 64, 64]               
+in_chans: 1
+embed_dim: 96                        # 淺層基礎維度 (深層會擴展到 768 交給 Mamba)
+
+# ==========================================
+# SimMIM 遮蔽策略 (Masking Strategy)
+# ==========================================
+mask_patch_size: [4, 4, 4] 
+mask_ratio: 0.60           
+dae_weight: 0.5                      # 💡 髒圖去噪機制 (Denoising AutoEncoder)
+
+# ==========================================
+# 訓練超參數 (Hyperparameters)
+# ==========================================
+epochs: 400                
+warmup_epochs: 40          
+
+# 🚀 Mamba 線性複雜度紅利 + Blackwell 96GB 神卡 🚀
+# 因為 Mamba 非常省顯存，我們可以直接把 Batch Size 翻倍！
+batch_size: 8                        # 💡 如果顯存還夠，甚至可以大膽開到 12 或 16
+accumulation_steps: 2                # 💡 雙卡並行：(Batch 8 * 雙卡 2) * 累積 2 = 完美的 Effective Batch Size 32
+
+learning_rate: 2.0e-4                # 💡 Transformer/Mamba 預訓練的經典黃金學習率
+weight_decay: 0.05
+
+# ==========================================
+# 資料路徑
+# ==========================================
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_ConvNeXt_Mamba_SimMIM_DAE_best.pth"

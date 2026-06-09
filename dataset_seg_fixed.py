@@ -75,18 +75,19 @@ class ABUS_MultiFile_Dataset(Dataset):
         mask_crop = mask[start_d:start_d+cd, start_h:start_h+ch, start_w:start_w+cw]
 
         # 將 uint8 (0-255) 轉回 Tensor 並除以 255 變成 0-1
-        # img_tensor = torch.from_numpy(img_crop.copy()).float().unsqueeze(0) / 255.0
-        img_crop_float = img_crop.astype(np.float32)
-        p_low, p_high = np.percentile(img_crop_float, [0.1, 99.9])
-        
-        if p_high - p_low > 1e-5:
-            img_crop_float = np.clip(img_crop_float, p_low, p_high)
-            img_crop_float = (img_crop_float - p_low) / (p_high - p_low)
-        else:
-            img_crop_float = img_crop_float / (np.max(img_crop_float) + 1e-8) # 防呆機制
-            
-        img_tensor = torch.from_numpy(img_crop_float).float().unsqueeze(0)
-        
+        img_tensor = torch.from_numpy(img_crop.copy()).float().unsqueeze(0) / 255.0
         mask_tensor = torch.from_numpy(mask_crop.copy()).long()
+        # img_crop_float = img_crop.astype(np.float32)
+        # p_low, p_high = np.percentile(img_crop_float, [0.1, 99.9])
+        
+        # if p_high - p_low > 1e-5:
+        #     img_crop_float = np.clip(img_crop_float, p_low, p_high)
+        #     img_crop_float = (img_crop_float - p_low) / (p_high - p_low)
+        # else:
+        #     img_crop_float = img_crop_float / (np.max(img_crop_float) + 1e-8) # 防呆機制
+            
+        # img_tensor = torch.from_numpy(img_crop_float).float().unsqueeze(0)
+        
+        # mask_tensor = torch.from_numpy(mask_crop.copy()).long()
 
         return img_tensor, mask_tensor

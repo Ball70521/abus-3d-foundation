@@ -1,5 +1,6 @@
 import os
-import yaml # 💡 新增：用來解析設定檔
+os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3"
+import yaml
 import json
 import argparse
 import torch
@@ -14,6 +15,7 @@ from models.model_vit_segmentation import ABUS_ViT_UNETR
 from models.model_segmentation import ABUS_Swin_UNETR
 from models.model_convnext_v2_3d import ConvNeXtV2_3D_Encoder
 from models.model_convnext_unetr import ABUS_ConvNeXt_UNETR
+from models.model_convnext_mamba_3d import ConvNeXt_Mamba_3D_Encoder
 
 # ==========================================
 # 🏭 分割兵工廠 (Segmentation Factory)
@@ -43,7 +45,7 @@ def build_segmentation_model(model_name, img_size, pretrained_path=None, device=
         # 1. 建立空的大腦 (Encoder)
         encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
         
-        # 💡 [終極安全載入機制]：支援 Foundation Model 的無縫接軌
+        # [終極安全載入機制]：支援 Foundation Model 的無縫接軌
         if pretrained_path and os.path.exists(pretrained_path):
             print(f"🧠 [{model_name}] 正在解析上帝之腦: {pretrained_path}")
             checkpoint = torch.load(pretrained_path, map_location='cpu')
@@ -74,6 +76,33 @@ def build_segmentation_model(model_name, img_size, pretrained_path=None, device=
                 print(f"   ⚠️ [注意] 多出的權重 (Unexpected): {unexpected}")
 
         # 2. 裝入 U-Net 身體 (加上龐大的 Decoder)
+        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
+    elif model_name == "ConvNeXt_Mamba_UNETR":
+        # 1. 建立空的大腦
+        encoder = ConvNeXt_Mamba_3D_Encoder(depths=[3, 3, 9, 3], dims=[96, 192, 384, 768])
+        
+        # 2. 掛載預訓練大腦 (把剛才的 400 epochs 知識灌進去！)
+        if pretrained_path and os.path.exists(pretrained_path):
+            print(f"🧠 [{model_name}] 正在掛載 Mamba 預訓練大腦權重: {pretrained_path}")
+            checkpoint = torch.load(pretrained_path, map_location='cpu')
+            
+            # 過濾掉可能不小心存進來的雜質
+            clean_weights = {}
+            for k, v in checkpoint.items():
+                if any(noise in k for noise in ['decoder', 'head', 'bridge', 'predictor']):
+                    continue
+                # 抹除前綴
+                raw_key = k.replace("student_encoder.", "").replace("encoder.", "").replace("module.", "")
+                clean_weights[raw_key] = v
+                
+            missing, unexpected = encoder.load_state_dict(clean_weights, strict=False)
+            print(f"✅ [{model_name}] Mamba Encoder 知識灌輸完成！")
+            
+            # 監控缺失的層
+            if missing:
+                print(f"   ⚠️ [注意] 缺少的權重 (Missing): {missing}")
+
+        # 3. 裝上 UNETR 身體
         model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
     else:
         raise ValueError(f"❌ 找不到指定的分割模型: {model_name}")
@@ -156,7 +185,6 @@ if __name__ == "__main__":
     config = wandb.config 
     
     # 💡 啟動雙卡加速
-    os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3"
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     
     # 4. 初始化 Dataset，參數全部從 config 動態取得
@@ -185,16 +213,20 @@ if __name__ == "__main__":
     # criterion = TverskyFocal_Loss(alpha=0.6, beta=0.4, gamma=2.0)
 
     # 6. 設定差異化學習率
-    encoder_params, decoder_params = [], []
+    encoder_params, mamba_params, decoder_params = [], [], []
     for name, param in segmenter.named_parameters():
-        if 'encoder' in name:
+        if 'stages.2' in name or 'stages.3' in name: # 攔截 Mamba 參數
+            mamba_params.append(param)
+        elif 'encoder' in name:                      # 攔截淺層 CNN 參數
             encoder_params.append(param)
-        else:
+        else:                                        # Decoder 參數
             decoder_params.append(param)
 
+    # 💡 Mamba 學習率必須極低 (甚至前幾 Epoch 可以設為 0 凍結它)
     optimizer = optim.AdamW([
-        {'params': encoder_params, 'lr': float(config.learning_rate_encoder)},
-        {'params': decoder_params, 'lr': float(config.learning_rate_decoder)}
+        {'params': mamba_params, 'lr': 1.0e-6},       # 🛡️ 絕對保護 Mamba 的記憶
+        {'params': encoder_params, 'lr': 1.0e-5},     # 🛡️ 保護變形卷積的邊界感知
+        {'params': decoder_params, 'lr': 3.0e-4}      # ⚔️ 讓 Decoder 放手去學
     ], weight_decay=float(config.weight_decay))
     
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs, eta_min=1e-6)

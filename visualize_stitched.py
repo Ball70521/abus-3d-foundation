@@ -9,34 +9,29 @@ from scipy import ndimage
 from skimage.measure import marching_cubes
 import plotly.graph_objects as go
 
-# 💡 [引入相關模型] 包含最新的 ConvNeXt 宇宙
-from model_swin_encoder import ABUS_3D_SwinEncoder
-from model_segmentation import ABUS_Swin_UNETR
-from model_vit_segmentation import ABUS_ViT_UNETR
-from model_convnext_v2_3d import ConvNeXtV2_3D_Encoder
-from model_convnext_unetr import ABUS_ConvNeXt_UNETR
-
+from models.model_swin_encoder import ABUS_3D_SwinEncoder
+from models.model_segmentation import ABUS_Swin_UNETR
+from models.model_vit_segmentation import ABUS_ViT_UNETR
+from models.model_convnext_v2_3d import ConvNeXtV2_3D_Encoder
+from models.model_convnext_unetr import ABUS_ConvNeXt_UNETR
 from train_classification import ABUS_3D_SwinClassifier
-from model_convnext_v2_3d import ConvNeXtV2_Classifier # 💡 引入 ConvNeXt 分類頭
+from models.model_convnext_v2_3d import ConvNeXtV2_Classifier
+from models.model_convnext_mamba_3d import ConvNeXt_Mamba_3D_Encoder
 from cascade_filter import filter_false_positives_with_classifier
 
 # ==========================================
-# ⚙️ 全局配置區 (已更新為 Dual-Objective 規格)
+# ⚙️ 全局配置區
 # ==========================================
-OS_GPU = "2, 3"
-os.environ["CUDA_VISIBLE_DEVICES"] = OS_GPU
+os.environ["CUDA_VISIBLE_DEVICES"] = "2, 3"
 
 CONFIG = {
     "patient_id": "case_001.npy",
     
-    # 💡 1. 切換為 CNN 宇宙的 UNETR
+    # 💡 這裡可以隨時切換為 "ConvNeXt_UNETR" (V2) 或 "ConvNeXt_Mamba_UNETR" (V3)
     "model_type": "ConvNeXt_UNETR",  
     
-    # 💡 2. 指向剛剛練出來的 0.4384 雙目標分割權重
-    "weights_path": "weights/abus_3d_convnext_unetr_best_fold1_ConvNeXt_DualObj_64_Finetune.pth", 
-    
-    # 💡 3. 指向之前練出來高達 0.9922 的雙目標分類權重 (做海關審查)
-    "cls_weights_path": "weights/abus_3d_cls_best_fold1_Cls_ConvNeXt_DualObj_LinearProbing.pth",
+    "weights_path": "weights/abus_3d_convnext_unetr_best_fold1_ConvNeXt_ModDeform_64_Finetune.pth", 
+    "cls_weights_path": "weights/abus_3d_convnext_v2_classifier_best_fold1_Cls_FM_ConvNeXt_SwinJEPA.pth",
     
     "img_dir": "../ABUSdata/datasets/finetune_fix/train_images",
     "mask_dir": "../ABUSdata/datasets/finetune_fix/train_masks",
@@ -53,11 +48,8 @@ CONFIG = {
 # ==========================================
 
 def normalize_image(img):
-    img = img.astype(np.float32)
-    p_low, p_high = np.percentile(img, [0.1, 99.9])
-    if p_high - p_low == 0: return img / (np.max(img) + 1e-8)
-    img = np.clip(img, p_low, p_high)
-    return (img - p_low) / (p_high - p_low)
+    # 💡 [關鍵修正] 嚴格對齊全局正規化，拔除會摧毀 Mamba 的 percentile
+    return img.astype(np.float32) / 255.0
 
 def build_safe_model(model_name, patch_size, weights_path, device):
     print(f"🏭 啟動分割兵工廠，組裝 {model_name}...")
@@ -65,9 +57,11 @@ def build_safe_model(model_name, patch_size, weights_path, device):
     if model_name == "Swin_UNETR":
         encoder = ABUS_3D_SwinEncoder(img_size=patch_size)
         model = ABUS_Swin_UNETR(encoder=encoder)
-    # 💡 [新增] 組裝 CNN 分割大腦
     elif model_name == "ConvNeXt_UNETR":
         encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
+        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
+    elif model_name == "ConvNeXt_Mamba_UNETR":
+        encoder = ConvNeXt_Mamba_3D_Encoder(depths=[3, 3, 9, 3], dims=[96, 192, 384, 768])
         model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
     elif model_name == "ViT_UNETR":
         model = ABUS_ViT_UNETR(img_size=patch_size, patch_size=(4, 4, 4))
@@ -76,8 +70,15 @@ def build_safe_model(model_name, patch_size, weights_path, device):
 
     if os.path.exists(weights_path):
         checkpoint = torch.load(weights_path, map_location='cpu')
-        clean_state_dict = {k.replace('module.', ''): v for k, v in checkpoint.items()}
-        model.load_state_dict(clean_state_dict, strict=True)
+        
+        clean_state_dict = {}
+        for k, v in checkpoint.items():
+            clean_key = k.replace('module.', '')
+            if "offset_net" in clean_key and "offset_mask_net" not in clean_key:
+                clean_key = clean_key.replace("offset_net", "offset_mask_net")
+            clean_state_dict[clean_key] = v
+            
+        model.load_state_dict(clean_state_dict, strict=False)
         print(f"✅ 成功載入微調權重: {weights_path}")
     else:
         raise FileNotFoundError(f"❌ 找不到權重檔: {weights_path}")
@@ -85,15 +86,9 @@ def build_safe_model(model_name, patch_size, weights_path, device):
     return model.to(device).eval()
 
 def build_classifier_model(model_name, weights_path, device):
-    print(f"🕵️ 啟動海關審查署，組裝 {model_name} 的分類大腦...")
-    
-    # 💡 [判斷架構] 依據基礎模型決定要用哪一種分類頭
-    if "Swin" in model_name:
-        model = ABUS_3D_SwinClassifier(img_size=(64, 64, 64))
-    elif "ConvNeXt" in model_name:
-        model = ConvNeXtV2_Classifier(in_chans=1, embed_dim=96, num_classes=1)
-    else:
-        raise ValueError(f"無法決定分類頭架構: {model_name}")
+    print(f"🕵️ 啟動海關審查署，組裝分類大腦...")
+    # 分類海關統一使用 ConvNeXtV2 架構
+    model = ConvNeXtV2_Classifier(in_chans=1, embed_dim=96, num_classes=1)
     
     if os.path.exists(weights_path):
         checkpoint = torch.load(weights_path, map_location='cpu')
@@ -122,6 +117,9 @@ def sliding_window_inference(model, img, patch_size, stride):
     prob_map = np.zeros_like(img, dtype=np.float32)
     cnt_map = np.zeros_like(img, dtype=np.float32)
     
+    # 全局正規化
+    img_norm = normalize_image(img)
+    
     grid = [np.arange(0, s - p + stride[i], stride[i]) for i, (s, p) in enumerate(zip(img.shape, patch_size))]
     grid = [np.clip(g, 0, s - p) for g, s, p in zip(grid, img.shape, patch_size)] 
     
@@ -132,9 +130,9 @@ def sliding_window_inference(model, img, patch_size, stride):
         for z in grid[0]:
             for y in grid[1]:
                 for x in grid[2]:
-                    patch = img[z:z+patch_size[0], y:y+patch_size[1], x:x+patch_size[2]]
-                    patch_norm = normalize_image(patch)
-                    tensor = torch.from_numpy(patch_norm).float().unsqueeze(0).unsqueeze(0).to(CONFIG["device"])
+                    # 切割已經全局正規化的圖
+                    patch = img_norm[z:z+patch_size[0], y:y+patch_size[1], x:x+patch_size[2]]
+                    tensor = torch.from_numpy(patch).float().unsqueeze(0).unsqueeze(0).to(CONFIG["device"])
                     
                     output = model(tensor)
                     if isinstance(output, tuple): output = output[0] 
@@ -181,10 +179,9 @@ def save_2d_comparison(img, mask_gt, mask_pred, crop_size=256, save_path="infere
     plt.axis('off')
 
     plt.subplot(1, 3, 3)
-    # 💡 標題改為 Dual Objective
-    plt.title("Dual-Objective ConvNeXt Prediction")
+    plt.title(f"Prediction ({CONFIG['model_type']})")
     plt.imshow(img_slice, cmap='gray')
-    plt.imshow(np.ma.masked_where(pred_slice == 0, pred_slice), cmap='Greens', alpha=0.5, vmin=0, vmax=1)
+    plt.imshow(np.ma.masked_where(pred_slice == 0, pred_slice), cmap='Blues', alpha=0.5, vmin=0, vmax=1)
     plt.axis('off')
 
     plt.tight_layout()
@@ -207,21 +204,6 @@ def generate_3d_view(mask_gt, mask_pred, raw_img, save_path):
                                 color='crimson', opacity=0.9, name='預測結果',
                                 lighting=dict(ambient=0.5, diffuse=0.8, specular=0.5)))
 
-    if raw_img is not None:
-        d, h, w = raw_img.shape
-        center = [int(np.mean(np.where(mask_gt > 0)[i])) if np.any(mask_gt) else s//2 for i, s in enumerate(raw_img.shape)]
-        img_norm = np.power(normalize_image(raw_img), 0.7) 
-        
-        slices = [
-            (img_norm[center[0], :, :], 'gray', 0.4, center[0], 'axial'),
-            (img_norm[:, center[1], :], 'gray', 0.4, center[1], 'coronal'),
-            (img_norm[:, :, center[2]], 'gray', 0.4, center[2], 'sagittal')
-        ]
-        
-        yy, zz = np.mgrid[0:h, 0:w]; fig.add_trace(go.Surface(x=np.full_like(yy, center[0]), y=yy, z=zz, surfacecolor=slices[0][0], colorscale='gray', showscale=False, opacity=0.4))
-        xx, zz = np.mgrid[0:d, 0:w]; fig.add_trace(go.Surface(x=xx, y=np.full_like(xx, center[1]), z=zz, surfacecolor=slices[1][0], colorscale='gray', showscale=False, opacity=0.4))
-        xx, yy = np.mgrid[0:d, 0:h]; fig.add_trace(go.Surface(x=xx, y=yy, z=np.full_like(xx, center[2]), surfacecolor=slices[2][0], colorscale='gray', showscale=False, opacity=0.4))
-
     fig.update_layout(
         scene=dict(
             xaxis_title='Depth', 
@@ -229,7 +211,7 @@ def generate_3d_view(mask_gt, mask_pred, raw_img, save_path):
             zaxis_title='Width', 
             aspectmode='data'  
         ),
-        title=f"3D ABUS Visualization: {CONFIG['patient_id']} (Dual-Obj ConvNeXt)"
+        title=f"3D ABUS Visualization: {CONFIG['patient_id']} ({CONFIG['model_type']})"
     )
     fig.write_html(save_path)
 
@@ -238,24 +220,17 @@ def generate_3d_view(mask_gt, mask_pred, raw_img, save_path):
 # ==========================================
 
 if __name__ == "__main__":
-    # 1. 準備模型 (⚔️ 雙刀流啟動：分割 + 分類)
     seg_model = build_safe_model(CONFIG["model_type"], CONFIG["patch_size"], CONFIG["weights_path"], CONFIG["device"])
-    
-    # 💡 傳入 model_type 讓海關審查署知道要裝配哪一種分類大腦
     cls_model = build_classifier_model(CONFIG["model_type"], CONFIG["cls_weights_path"], CONFIG["device"])
     
-    # 2. 載入資料
     img = np.load(os.path.join(CONFIG["img_dir"], CONFIG["patient_id"]))
     gt = np.load(os.path.join(CONFIG["mask_dir"], CONFIG["patient_id"]))
     
-    # 3. 第一階段：激進分割 (Sliding Window)
     prob_map = sliding_window_inference(seg_model, img, CONFIG["patch_size"], CONFIG["stride"])
     pred_mask = (prob_map > CONFIG["threshold"]).astype(np.uint8)
     
-    # 4. 前置處理：清理微小物理雜訊 (減輕分類大腦的計算負擔)
     clean_mask = clean_noise(pred_mask, CONFIG["shell_threshold"])
     
-    # 💡 5. 第二階段：終極殺招 - 級聯假陽性審查 (Cascade Filtering)
     print("\n🛡️ 進入第二階段：分類大腦假陽性審查")
     final_mask = filter_false_positives_with_classifier(
         img_numpy=img,
@@ -263,18 +238,16 @@ if __name__ == "__main__":
         classifier_model=cls_model,
         device=CONFIG["device"],
         crop_size=CONFIG["patch_size"],
-        threshold=0.5 
+        threshold=0.3  # 💡 匹配評估腳本的最佳門檻
     )
     
-    # 6. 計算區域 Dice
     dice = (2.0 * np.sum(final_mask * gt)) / (np.sum(final_mask) + np.sum(gt) + 1e-8)
     print(f"📊 患者 {CONFIG['patient_id']} 的級聯全域 Dice Score: {dice:.4f}")
 
-    # 7. 導出 2D/3D 結果
     save_2d_comparison(
         img, gt, final_mask, 
         crop_size=CONFIG["display_crop_size"], 
-        save_path=f"visualizations/2D_Slice_{CONFIG['patient_id'].split('.')[0]}_DualObj.png"
+        save_path=f"visualizations/2D_Slice_{CONFIG['patient_id'].split('.')[0]}_{CONFIG['model_type']}.png"
     )
 
-    generate_3d_view(gt, final_mask, img, f"visualizations/3D_{CONFIG['patient_id'].split('.')[0]}_DualObj.html")
+    generate_3d_view(gt, final_mask, img, f"visualizations/3D_{CONFIG['patient_id'].split('.')[0]}_{CONFIG['model_type']}.html")

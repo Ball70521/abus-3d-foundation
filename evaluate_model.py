@@ -83,13 +83,20 @@ def calc_comprehensive_metrics(pred, target):
 
     return dice, sensitivity, precision, hd95
 
-def build_evaluation_model(model_name, img_size, device):
+def build_evaluation_model(model_name, img_size, device, yaml_config):
     if model_name == "ConvNeXt_UNETR":
         encoder = ConvNeXtV2_3D_Encoder(in_chans=1, dims=[96, 192, 384, 768])
-        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
+        use_ag = yaml_config.get("use_attention_gate", False)
+        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2, use_attention_gate=use_ag)
     elif model_name == "ConvNeXt_Mamba_UNETR":
-        encoder = ConvNeXt_Mamba_3D_Encoder(depths=[3, 3, 9, 3], dims=[96, 192, 384, 768])
-        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
+        stg = yaml_config.get("mamba_stage", 2)
+        f_type = yaml_config.get("fusion_type", "channel_spatial")
+        encoder = ConvNeXt_Mamba_3D_Encoder(
+            in_chans=1, depths=[3, 3, 9, 3], dims=[96, 192, 384, 768],
+            mamba_stage=stg, fusion_type=f_type
+        )
+        use_ag = yaml_config.get("use_attention_gate", False)
+        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2, use_attention_gate=use_ag)
     elif model_name == "Swin_UNETR":
         encoder = ABUS_3D_SwinEncoder(img_size=img_size)
         model = ABUS_Swin_UNETR(encoder=encoder)
@@ -110,7 +117,7 @@ if __name__ == "__main__":
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
     model_name = yaml_config.get("model_name", "ConvNeXt_UNETR")
-    segmenter = build_evaluation_model(model_name, tuple(yaml_config['crop_size']), device)
+    segmenter = build_evaluation_model(model_name, tuple(yaml_config['crop_size']), device, yaml_config)
     
     seg_weight = f"weights/abus_3d_{model_name.lower()}_best_fold{args.fold}_{yaml_config['save_tag']}.pth"
     state_dict = torch.load(seg_weight, map_location=device)

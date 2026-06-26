@@ -1,0 +1,45 @@
+# ==========================================
+# 實驗識別
+# ==========================================
+project_name: "ABUS_3D_Segmentation"
+run_name: "Finetune_V3.2_CrossScan_Mamba_AG"
+tags: ["ConvNeXt_Mamba", "Finetune", "CrossScan", "AttentionGate", "Cascade"]
+save_tag: "ConvNeXt_Mamba_V32_Finetune"
+
+# ==========================================
+# 模型架構與預訓練權重
+# ==========================================
+model_name: "ConvNeXt_Mamba_UNETR"       
+# 💡 指向我們剛剛出爐的六向大腦權重 (載入器會自動剝離預訓練的 Decoder)
+pretrained_path: "weights/pretrain_V3.2_CrossScan_Mamba_best.pth" 
+
+# 💡 啟動 V3.1 的終極防禦武器：注意力閘門
+use_attention_gate: true                 
+
+# ==========================================
+# 超參數 (Hyperparameters) - 嚴格對齊
+# ==========================================
+pos_ratio: 0.4
+crop_size: [64, 64, 64]
+
+epochs: 300
+batch_size: 4                         # 💡 維持 4 以確保對比公平性
+accumulation_steps: 4                 # 💡 有效 Batch Size = 16
+
+# 💡 記憶保護機制：Mamba 學習率必須壓低，Decoder 正常學習
+learning_rate_encoder: 1.0e-4         # 六向 Mamba 的權重極度複雜且珍貴，用 1e-5 輕微微調 v3.3 3e-5
+learning_rate_decoder: 3.0e-4 
+weight_decay: 1.0e-4
+
+# ==========================================
+# 資料路徑與分類海關
+# ==========================================
+k_fold_plan: "kfold_plan.json"        
+img_dir: "../ABUSdata/datasets/finetune_fix/train_images"
+mask_dir: "../ABUSdata/datasets/finetune_fix/train_masks"
+
+# 💡 指定 V2 時期練出來的 0.9852 神級海關
+cls_run_name: "Cls_FM_ConvNeXt_SwinJEPA"
+
+mamba_stage: 0                     # 可選: 0 或 2 (Mamba 外掛的位置)
+fusion_type: "gated"      # 可選: "channel_spatial" 或 "gated"

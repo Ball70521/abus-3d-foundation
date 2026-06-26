@@ -20,7 +20,7 @@ from models.model_convnext_mamba_3d import ConvNeXt_Mamba_3D_Encoder
 # ==========================================
 # 🏭 分割兵工廠 (Segmentation Factory)
 # ==========================================
-def build_segmentation_model(model_name, img_size, pretrained_path=None, device="cuda"):
+def build_segmentation_model(model_name, img_size, pretrained_path=None, device="cuda", config=None):
     print(f"🏭 分割兵工廠啟動，正在組裝: {model_name}...")
     
     if model_name == "Swin_UNETR":
@@ -79,31 +79,62 @@ def build_segmentation_model(model_name, img_size, pretrained_path=None, device=
         model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
     elif model_name == "ConvNeXt_Mamba_UNETR":
         # 1. 建立空的大腦
-        encoder = ConvNeXt_Mamba_3D_Encoder(depths=[3, 3, 9, 3], dims=[96, 192, 384, 768])
+        stg = config.get("mamba_stage", 2)
+        f_type = config.get("fusion_type", "channel_spatial")
+        encoder = ConvNeXt_Mamba_3D_Encoder(
+            in_chans=1, depths=[3, 3, 9, 3], dims=[96, 192, 384, 768],
+            mamba_stage=stg, fusion_type=f_type
+        )
         
-        # 2. 掛載預訓練大腦 (把剛才的 400 epochs 知識灌進去！)
+        # 2. 掛載預訓練大腦
         if pretrained_path and os.path.exists(pretrained_path):
             print(f"🧠 [{model_name}] 正在掛載 Mamba 預訓練大腦權重: {pretrained_path}")
             checkpoint = torch.load(pretrained_path, map_location='cpu')
             
-            # 過濾掉可能不小心存進來的雜質
             clean_weights = {}
             for k, v in checkpoint.items():
                 if any(noise in k for noise in ['decoder', 'head', 'bridge', 'predictor']):
                     continue
                 # 抹除前綴
                 raw_key = k.replace("student_encoder.", "").replace("encoder.", "").replace("module.", "")
+                
+                # ==========================================
+                # 💡 [新增] 權重名稱翻譯機 (Weight Translator)
+                # 將舊版 V3.4 的名字，無縫映射到新的動態 ModuleList 架構
+                # ==========================================
+                # 主線 CNN 翻譯
+                if raw_key.startswith("stage0."): 
+                    raw_key = raw_key.replace("stage0.", "stages_cnn.0.")
+                elif raw_key.startswith("stage1."): 
+                    raw_key = raw_key.replace("stage1.", "stages_cnn.1.")
+                elif raw_key.startswith("stage2_cnn."): 
+                    raw_key = raw_key.replace("stage2_cnn.", "stages_cnn.2.")
+                elif raw_key.startswith("stage3."): 
+                    raw_key = raw_key.replace("stage3.", "stages_cnn.3.")
+                
+                # Mamba 外掛與融合閘門翻譯
+                elif raw_key.startswith("stage2_mamba."): 
+                    raw_key = raw_key.replace("stage2_mamba.", "mamba_branch.")
+                elif raw_key.startswith("stage0_mamba."): 
+                    raw_key = raw_key.replace("stage0_mamba.", "mamba_branch.")
+                elif raw_key.startswith("stage2_fusion."): 
+                    raw_key = raw_key.replace("stage2_fusion.", "fusion_block.")
+                elif raw_key.startswith("stage0_fusion."): 
+                    raw_key = raw_key.replace("stage0_fusion.", "fusion_block.")
+                # ==========================================
+
                 clean_weights[raw_key] = v
                 
             missing, unexpected = encoder.load_state_dict(clean_weights, strict=False)
             print(f"✅ [{model_name}] Mamba Encoder 知識灌輸完成！")
             
-            # 監控缺失的層
+            # 監控缺失的層 (這時應該只剩下預期內缺少的權重)
             if missing:
                 print(f"   ⚠️ [注意] 缺少的權重 (Missing): {missing}")
-
+                
         # 3. 裝上 UNETR 身體
-        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2)
+        use_ag = config.get("use_attention_gate", False)
+        model = ABUS_ConvNeXt_UNETR(encoder=encoder, num_classes=2, use_attention_gate=use_ag)
     else:
         raise ValueError(f"❌ 找不到指定的分割模型: {model_name}")
 
@@ -203,7 +234,8 @@ if __name__ == "__main__":
         model_name=config.model_name, 
         img_size=crop_size_tuple, 
         pretrained_path=config.pretrained_path, 
-        device=device
+        device=device, 
+        config=config
     )
 
     if torch.cuda.device_count() > 1:
@@ -215,18 +247,23 @@ if __name__ == "__main__":
     # 6. 設定差異化學習率
     encoder_params, mamba_params, decoder_params = [], [], []
     for name, param in segmenter.named_parameters():
-        if 'stages.2' in name or 'stages.3' in name: # 攔截 Mamba 參數
+        if 'mamba' in name: 
             mamba_params.append(param)
-        elif 'encoder' in name:                      # 攔截淺層 CNN 參數
+        elif 'encoder' in name:                      
             encoder_params.append(param)
-        else:                                        # Decoder 參數
+        else:                                        
             decoder_params.append(param)
 
-    # 💡 Mamba 學習率必須極低 (甚至前幾 Epoch 可以設為 0 凍結它)
+    lr_mamba = config.get("learning_rate_mamba", 1.0e-6)
+    lr_encoder = config.get("learning_rate_encoder", 1.0e-5)
+    lr_decoder = config.get("learning_rate_decoder", 3.0e-4)
+
+    print(f"⚙️ 學習率配置 -> Mamba: {lr_mamba} | CNN Encoder: {lr_encoder} | Decoder: {lr_decoder}")
+
     optimizer = optim.AdamW([
-        {'params': mamba_params, 'lr': 1.0e-6},       # 🛡️ 絕對保護 Mamba 的記憶
-        {'params': encoder_params, 'lr': 1.0e-5},     # 🛡️ 保護變形卷積的邊界感知
-        {'params': decoder_params, 'lr': 3.0e-4}      # ⚔️ 讓 Decoder 放手去學
+        {'params': mamba_params, 'lr': lr_mamba},       # 🛡️ 絕對保護 Mamba 的記憶
+        {'params': encoder_params, 'lr': lr_encoder},   # 🛡️ 保護 CNN 變形卷積的邊界感知
+        {'params': decoder_params, 'lr': lr_decoder}    # ⚔️ 讓 Decoder 放手去學
     ], weight_decay=float(config.weight_decay))
     
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs, eta_min=1e-6)
@@ -279,8 +316,9 @@ if __name__ == "__main__":
                 "epoch": epoch + 1,
                 "batch_loss": real_batch_loss,
                 "dice_score": dice_score.item(),
-                "learning_rate_encoder": optimizer.param_groups[0]['lr'],
-                "learning_rate_decoder": optimizer.param_groups[1]['lr']
+                "lr_mamba": optimizer.param_groups[0]['lr'],      # 群組 0: Mamba
+                "lr_encoder": optimizer.param_groups[1]['lr'],    # 群組 1: CNN Encoder
+                "lr_decoder": optimizer.param_groups[2]['lr']     # 群組 2: Decoder
             })
             
             if (batch_idx + 1) % 2 == 0 or (batch_idx + 1) == len(dataloader):
@@ -288,7 +326,7 @@ if __name__ == "__main__":
 
         avg_epoch_dice = epoch_dice_sum / len(dataloader)
         scheduler.step()
-        print(f"📊 第 {epoch+1} 回合結束 | 平均重疊率: {avg_epoch_dice:.4f} | Decoder LR: {optimizer.param_groups[1]['lr']:.6f}")
+        print(f"📊 第 {epoch+1} 回合結束 | 平均重疊率: {avg_epoch_dice:.4f} | Decoder LR: {optimizer.param_groups[2]['lr']:.6f}")
         
         os.makedirs("weights", exist_ok=True)
         if avg_epoch_dice > best_dice_score:

@@ -1,0 +1,27 @@
+project_name: "ABUS_3D_Pretrain"
+run_name: "Pretrain_V3.2_CrossScan_Mamba"
+tags: ["ConvNeXt_Mamba", "Pretrain", "CrossScan", "SimMIM"]
+
+model_name: "ConvNeXt_Mamba_SimMIM"  
+crop_size: [64, 64, 64]
+in_chans: 1
+embed_dim: 96
+
+mask_ratio: 0.60           
+dae_weight: 0.5                      
+
+epochs: 200        
+warmup_epochs: 20      
+
+# 💡 [防爆顯存機制] Batch Size 退回 4，Accumulation 提升為 4 (確保有效 Batch=16)
+batch_size: 4                        
+accumulation_steps: 4                
+
+learning_rate: 2.0e-4                
+weight_decay: 0.05
+
+img_dir: "../ABUSdata/datasets/pretrain_fix"
+save_path: "weights/pretrain_V3.2_CrossScan_Mamba_best.pth"
+
+mamba_stage: 0                     # 可選: 0 或 2 (Mamba 外掛的位置)
+fusion_type: "gated"      # 可選: "channel_spatial" 或 "gated"

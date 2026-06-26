@@ -9,9 +9,9 @@ save_tag: "ConvNeXt_Mamba_UNETR_64_Finetune"
 # ==========================================
 # 模型架構與預訓練權重
 # ==========================================
-model_name: "ConvNeXt_Mamba_UNETR"       # 💡 註冊進 train_segmentation.py 的分支名稱
-# 💡 指向我們剛剛熱騰騰萃取出來的 Mamba 學生大腦權重
+model_name: "ConvNeXt_Mamba_UNETR"
 pretrained_path: "weights/FM_ConvNeXt_Student_Pretrain_ConvNeXt_Mamba_SimMIM_DAE.pth" 
+use_attention_gate: true
 
 # ==========================================
 # 超參數 (Hyperparameters) - 嚴格對齊

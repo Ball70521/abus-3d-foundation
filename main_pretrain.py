@@ -30,7 +30,8 @@ def build_pretrain_model(config, device):
     model_name = config.model_name
     img_size = tuple(config.crop_size)
     patch_size = tuple(config.get("patch_size", [4, 4, 4]))
-    
+    stg = config.get("mamba_stage", 2)
+    f_type = config.get("fusion_type", "channel_spatial")
     print(f"🏭 預訓練兵工廠啟動，正在組裝: {model_name}...")
     
     if model_name == "Swin_SimMIM":
@@ -73,8 +74,15 @@ def build_pretrain_model(config, device):
             jepa_embed_dim=config.get("jepa_embed_dim", 48)
         )
     elif config.model_name == "ConvNeXt_Mamba_SimMIM":
-        encoder = ConvNeXt_Mamba_3D_Encoder(depths=[3, 3, 9, 3], dims=[96, 192, 384, 768])
-        model = ConvNeXtMamba_SimMIM_Wrapper(encoder, in_chans=config.in_chans, embed_dim=768)
+        stg = config.get("mamba_stage", 2)
+        f_type = config.get("fusion_type", "channel_spatial")
+        
+        encoder = ConvNeXt_Mamba_3D_Encoder(
+            in_chans=1, depths=[3, 3, 9, 3], dims=[96, 192, 384, 768],
+            mamba_stage=stg, fusion_type=f_type
+        )
+        
+        model = ConvNeXtMamba_SimMIM_Wrapper(encoder, in_chans=1, embed_dim=96)
     elif model_name == "STUNet_DAE":
         raise NotImplementedError("STU-Net 預訓練尚未實作")
         

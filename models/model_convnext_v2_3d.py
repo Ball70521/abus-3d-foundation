@@ -34,7 +34,7 @@ class LayerNorm3d(nn.Module):
 
 class GRN3d(nn.Module):
     """ 
-    🌟 ConvNeXt V2 的靈魂：Global Response Normalization 
+    ConvNeXt V2 的靈魂：Global Response Normalization 
     強迫不同的 Feature Channels 產生競爭，防止特徵坍塌，喚醒死去的特徵圖。
     運算維度：(B, D, H, W, C)
     """
@@ -50,59 +50,9 @@ class GRN3d(nn.Module):
         Nx = Gx / (Gx.mean(dim=-1, keepdim=True) + 1e-6)
         return self.gamma * (x * Nx) + self.beta + x
 
-# class AdaptiveDeformableDWConv3d(nn.Module):
-#     """
-#     🦠 專為 3D ABUS 設計的自適應形變深度卷積 (純 PyTorch 實作)
-#     利用輕量級網路預測空間偏移，將星芒狀腫瘤邊界拉入剛性卷積核的感受野中。
-#     """
-#     def __init__(self, dim, kernel_size=7):
-#         super().__init__()
-#         # 1. 形變力場預測器：看一眼局部特徵，決定 (x, y, z) 三個維度要怎麼扭曲空間
-#         self.offset_net = nn.Sequential(
-#             nn.Conv3d(dim, dim // 4, kernel_size=3, padding=1, groups=dim//4),
-#             nn.GELU(),
-#             nn.Conv3d(dim // 4, 3, kernel_size=1) # 輸出 3 個通道 (z, y, x) 的偏移量
-#         )
-        
-#         # 💡 [關鍵] 初始化偏移量為 0，確保訓練初期等同於標準剛性卷積，防止梯度爆炸
-#         nn.init.constant_(self.offset_net[-1].weight, 0)
-#         nn.init.constant_(self.offset_net[-1].bias, 0)
-
-#         # 2. 原本的大核深度卷積
-#         self.dwconv = nn.Conv3d(dim, dim, kernel_size=kernel_size, padding=kernel_size//2, groups=dim)
-
-#     def forward(self, x):
-#         B, C, D, H, W = x.shape
-
-#         # 1. 計算空間偏移量 [B, 3, D, H, W]
-#         offsets = self.offset_net(x)
-
-#         # 2. 生成標準 3D 空間網格 [-1, 1]
-#         z_grid, y_grid, x_grid = torch.meshgrid(
-#             torch.linspace(-1, 1, D, device=x.device),
-#             torch.linspace(-1, 1, H, device=x.device),
-#             torch.linspace(-1, 1, W, device=x.device),
-#             indexing='ij'
-#         )
-#         # 組合網格 [D, H, W, 3] -> 擴展至 Batch Size [B, D, H, W, 3]
-#         base_grid = torch.stack([x_grid, y_grid, z_grid], dim=-1).unsqueeze(0).expand(B, -1, -1, -1, -1)
-
-#         # 3. 將偏移量加到標準網格上，產生「扭曲的空間」
-#         offsets = offsets.permute(0, 2, 3, 4, 1) # [B, 3, D, H, W] -> [B, D, H, W, 3]
-        
-#         # 使用 tanh 限制最大偏移量 (例如最多偏移相鄰的 2 個像素)，確保訓練穩定性
-#         deformed_grid = base_grid + torch.tanh(offsets) * (4.0 / max(H, W, D))
-
-#         # 4. 根據變形後的網格重採樣特徵圖 (Grid Sample)
-#         # 模型會自動將腫瘤不規則的邊緣「拉扯」進正確的位置
-#         deformed_x = F.grid_sample(x, deformed_grid, mode='bilinear', padding_mode='border', align_corners=True)
-
-#         # 5. 用標準的 7x7x7 剛性卷積核去處理已經變形的特徵圖
-#         return self.dwconv(deformed_x)
-
 class ModulatedDeformableDWConv3d(nn.Module):
     """
-    🛡️ 戰略 B：調變自適應形變卷積 (Modulated Adaptive Deformable Conv / DCNv2 Style)
+    調變自適應形變卷積 (Modulated Adaptive Deformable Conv / DCNv2 Style)
     預測空間偏移 (Offsets) 的同時，額外預測一個注意力權重 (Modulation Mask)，
     用來過濾掉抓錯的雜訊特徵。
     """
@@ -314,7 +264,7 @@ class ConvNeXtV2_Classifier(nn.Module):
         return logits
 
 # ==========================================
-# 🎯 [進化版] 雙目標預訓練：SimMIM + 特徵對齊 (EMA Teacher)
+# [進化版] 雙目標預訓練：SimMIM + 特徵對齊 (EMA Teacher)
 # ==========================================
 
 class ConvNeXtV2_DualObjective_Pretrainer(nn.Module):
